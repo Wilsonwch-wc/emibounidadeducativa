@@ -1,0 +1,634 @@
+import React, { useEffect, useState } from 'react';
+import AuthService from '../services/authService';
+
+function Tienda() {
+  const [productos, setProductos] = useState([]);
+  const [busqueda, setBusqueda] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [loadingEstudiantes, setLoadingEstudiantes] = useState(false);
+  const [mensaje, setMensaje] = useState('');
+  const [error, setError] = useState('');
+  const [carrito, setCarrito] = useState([]);
+  const [procesandoVenta, setProcesandoVenta] = useState(false);
+  const [estudiantes, setEstudiantes] = useState([]);
+  
+  // Estados específicos para el carrito
+  const [carritoEstudianteSeleccionado, setCarritoEstudianteSeleccionado] = useState('');
+  const [carritoObservaciones, setCarritoObservaciones] = useState('');
+  const [carritoFormaPago, setCarritoFormaPago] = useState('Efectivo');
+  const [carritoVisible, setCarritoVisible] = useState(false);
+
+  useEffect(() => {
+    fetchProductos();
+    fetchEstudiantes();
+  }, []);
+
+  const fetchEstudiantes = async () => {
+    setLoadingEstudiantes(true);
+    try {
+      const token = AuthService.getToken();
+      const res = await fetch(`http://${window.location.hostname}:3001/api/estudiantes`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      
+      if (!res.ok) {
+        throw new Error(`HTTP error! status: ${res.status}`);
+      }
+      
+      const data = await res.json();
+      console.log('Estudiantes cargados:', data);
+      setEstudiantes(data || []);
+    } catch (error) {
+      console.error('Error al cargar estudiantes:', error);
+      setEstudiantes([]);
+    } finally {
+      setLoadingEstudiantes(false);
+    }
+  };
+
+  const fetchProductos = async () => {
+    setLoading(true);
+    try {
+      const token = AuthService.getToken();
+      let url = `http://${window.location.hostname}:3001/api/productos`;
+      const res = await fetch(url, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      const data = await res.json();
+      setProductos(data);
+    } catch {
+      setProductos([]);
+    }
+    setLoading(false);
+  };
+
+
+
+  const agregarAlCarritoDirecto = (producto) => {
+    const productoExistente = carrito.find(item => item.id === producto.id);
+    
+    if (productoExistente) {
+      if (productoExistente.cantidad < producto.stock) {
+        setCarrito(carrito.map(item => 
+          item.id === producto.id 
+            ? { ...item, cantidad: item.cantidad + 1 }
+            : item
+        ));
+      } else {
+        setError(`No hay más stock disponible para ${producto.nombre}`);
+        setTimeout(() => setError(''), 2000);
+      }
+    } else {
+      const nuevoItem = {
+        id: producto.id,
+        nombre: producto.nombre,
+        precio_salida: producto.precio_salida,
+        cantidad: 1,
+        stock_disponible: producto.stock,
+        almacen_id: producto.almacen_id,
+        imagen: producto.imagen
+      };
+      setCarrito([...carrito, nuevoItem]);
+      if (carrito.length === 0) {
+        setCarritoVisible(true);
+      }
+    }
+  };
+
+
+
+  const eliminarDelCarrito = (productoId) => {
+    setCarrito(carrito.filter(item => item.id !== productoId));
+    if (carrito.length === 1) {
+      setCarritoVisible(false);
+    }
+  };
+
+  const limpiarCarrito = () => {
+    setCarrito([]);
+    setCarritoEstudianteSeleccionado('');
+    setCarritoObservaciones('');
+    setCarritoFormaPago('Efectivo');
+    setCarritoVisible(false);
+  };
+
+  const actualizarCantidadCarrito = (productoId, nuevaCantidad) => {
+    if (nuevaCantidad < 1) return;
+    
+    setCarrito(carritoActual => 
+      carritoActual.map(item => {
+        if (item.id === productoId) {
+          const cantidadFinal = Math.min(nuevaCantidad, item.stock_disponible);
+          return { ...item, cantidad: cantidadFinal };
+        }
+        return item;
+      })
+    );
+  };
+
+  const calcularTotalCarrito = () => {
+    return carrito.reduce((total, item) => total + (item.precio_salida * item.cantidad), 0);
+  };
+
+  const generateUUID = () => {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+      const r = Math.random() * 16 | 0;
+      const v = c === 'x' ? r : (r & 0x3 | 0x8);
+      return v.toString(16);
+    });
+  };
+
+  const procesarVentaCarrito = async () => {
+    if (carrito.length === 0) {
+      setError('El carrito está vacío');
+      return;
+    }
+
+    if (!carritoFormaPago) {
+      setError('Debe seleccionar la forma de pago');
+      return;
+    }
+
+    setProcesandoVenta(true);
+    setMensaje('');
+    setError('');
+
+    try {
+      const token = AuthService.getToken();
+      const transaccionId = generateUUID();
+      
+      for (const item of carrito) {
+        const res = await fetch(`http://${window.location.hostname}:3001/api/ventas`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            producto_id: item.id,
+            almacen_id: item.almacen_id,
+            cantidad: item.cantidad,
+            precio_venta: item.precio_salida,
+            forma_pago: carritoFormaPago,
+            estudiante_id: carritoEstudianteSeleccionado || null,
+            observaciones: carritoObservaciones || null,
+            transaccion_id: transaccionId
+          })
+        });
+        
+        const data = await res.json();
+        if (!data.ok) {
+          throw new Error(data.message || `Error al vender ${item.nombre}`);
+        }
+      }
+      
+      setMensaje('¡Venta del carrito procesada correctamente!');
+      limpiarCarrito();
+      fetchProductos();
+      setTimeout(() => {
+        setMensaje('');
+      }, 2000);
+      
+    } catch (error) {
+      setError(error.message || 'Error al procesar la venta del carrito');
+    } finally {
+      setProcesandoVenta(false);
+    }
+  };
+
+
+
+  const productosFiltrados = productos.filter(p => {
+    if (!p.precio_salida || Number(p.precio_salida) <= 0) return false;
+    const texto = busqueda.toLowerCase();
+    return (
+      (p.nombre || '').toLowerCase().includes(texto) ||
+      (p.codigo || '').toLowerCase().includes(texto) ||
+      (p.descripcion || '').toLowerCase().includes(texto)
+    );
+  });
+
+  return (
+    <div className="container-fluid h-100 d-flex flex-column" style={{ padding: 0, margin: 0 }}>
+      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 flex-shrink-0" style={{ padding: '10px 15px', margin: 0, backgroundColor: '#f8f9fa', borderBottom: '1px solid #dee2e6' }}>
+        <h2 className="mb-0" style={{ fontSize: '1.8rem', margin: 0, color: '#2c3e50' }}>
+          <i className="fas fa-store me-2"></i> 
+          <span className="d-none d-sm-inline">Tienda</span>
+        </h2>
+        <div className="d-flex gap-2 flex-wrap">
+          <button 
+            className="btn btn-outline-success position-relative" 
+            onClick={() => setCarritoVisible(!carritoVisible)}
+            title="Ver carrito"
+            style={{ fontSize: '0.9rem', padding: '8px 16px' }}
+          >
+            <i className="fas fa-shopping-cart me-1"></i>
+            <span className="d-none d-sm-inline">Carrito</span>
+            {carrito.length > 0 && (
+              <span className="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger">
+                {carrito.length}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+      
+      <div className="row flex-shrink-0" style={{ margin: 0, padding: '15px' }}>
+        <div className="col-12" style={{ padding: 0 }}>
+          <input 
+            type="text" 
+            className="form-control" 
+            placeholder="Buscar productos por nombre, código o descripción..." 
+            value={busqueda}
+            onChange={e => setBusqueda(e.target.value)}
+            style={{ fontSize: '1rem', padding: '10px 15px', borderRadius: '8px' }}
+          />
+        </div>
+      </div>
+      
+      {mensaje && <div className="alert alert-success flex-shrink-0" style={{ margin: '0 15px 10px 15px', padding: '10px 15px', fontSize: '0.9rem' }}>{mensaje}</div>}
+      {error && <div className="alert alert-danger flex-shrink-0" style={{ margin: '0 15px 10px 15px', padding: '10px 15px', fontSize: '0.9rem' }}>{error}</div>}
+      
+      <div className="row flex-grow-1" style={{ minHeight: 0, margin: 0, padding: '0 15px 15px 15px' }}>
+        <div className={carritoVisible ? "col-lg-8 col-md-12" : "col-12"} style={{ height: '100%', padding: 0 }}>
+          <div className="card h-100" style={{ margin: 0, border: '1px solid #dee2e6', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}>
+            <div className="card-body p-3 d-flex flex-column" style={{ padding: '15px' }}>
+              {loading ? (
+                <div className="text-center py-5">
+                  <div className="spinner-border text-primary" role="status">
+                    <span className="visually-hidden">Cargando...</span>
+                  </div>
+                </div>
+              ) : productosFiltrados.length === 0 ? (
+                <div className="text-center py-5">
+                  <i className="fas fa-box fa-3x text-muted mb-3"></i>
+                  <h5 className="text-muted">No hay productos disponibles</h5>
+                </div>
+              ) : (
+                <div className="row g-3">
+                  {productosFiltrados.map((producto, idx) => (
+                    <div key={idx} className="col-xl-3 col-lg-4 col-md-6 col-sm-6">
+                      <div className="card h-100 product-card" style={{ 
+                        border: '1px solid #dee2e6', 
+                        borderRadius: '8px', 
+                        boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+                        transition: 'transform 0.2s, box-shadow 0.2s'
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.transform = 'translateY(-2px)';
+                        e.currentTarget.style.boxShadow = '0 4px 8px rgba(0,0,0,0.15)';
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.transform = 'translateY(0)';
+                        e.currentTarget.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
+                      }}>
+                        {/* Imagen del producto */}
+                        <div className="card-img-top text-center p-3" style={{ 
+                          height: '150px', 
+                          display: 'flex', 
+                          alignItems: 'center', 
+                          justifyContent: 'center',
+                          backgroundColor: '#f8f9fa'
+                        }}>
+                          {producto.imagen ? (
+                            <img 
+                              src={`http://${window.location.hostname}:3001/uploads/${producto.imagen}`} 
+                              alt={producto.nombre} 
+                              style={{ 
+                                maxWidth: '100%', 
+                                maxHeight: '100%', 
+                                objectFit: 'contain',
+                                borderRadius: '4px'
+                              }} 
+                            />
+                          ) : (
+                            <div style={{ 
+                              width: '80px', 
+                              height: '80px', 
+                              backgroundColor: '#e9ecef', 
+                              display: 'flex', 
+                              alignItems: 'center', 
+                              justifyContent: 'center', 
+                              borderRadius: '8px' 
+                            }}>
+                              <i className="fas fa-image text-muted fa-2x"></i>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Información del producto */}
+                        <div className="card-body d-flex flex-column p-3">
+                          {/* Nombre del producto */}
+                          <h6 className="card-title mb-2" style={{ 
+                            fontSize: '0.95rem', 
+                            fontWeight: 'bold',
+                            lineHeight: '1.2',
+                            height: '2.4rem',
+                            overflow: 'hidden',
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical'
+                          }}>
+                            {producto.nombre || 'Sin nombre'}
+                          </h6>
+
+                          {/* Stock */}
+                          <div className="mb-2">
+                            <span className={`badge ${producto.stock > 10 ? 'bg-success' : producto.stock > 0 ? 'bg-warning' : 'bg-danger'}`} style={{ fontSize: '0.8rem' }}>
+                              <i className="fas fa-boxes me-1"></i>
+                              Stock: {producto.stock || 0}
+                            </span>
+                          </div>
+
+                          {/* Precio */}
+                          <div className="mb-3">
+                            <span className="h5 text-success fw-bold mb-0" style={{ fontSize: '1.1rem' }}>
+                              Bs {producto.precio_salida || '0.00'}
+                            </span>
+                          </div>
+
+                          {/* Botón de añadir al carrito */}
+                          <div className="mt-auto">
+                            <button 
+                              className="btn btn-success w-100" 
+                              onClick={() => agregarAlCarritoDirecto(producto)}
+                              disabled={producto.stock <= 0}
+                              style={{ 
+                                fontSize: '0.9rem', 
+                                padding: '8px 12px',
+                                borderRadius: '6px'
+                              }}
+                            >
+                              <i className="fas fa-cart-plus me-2"></i>
+                              Añadir al Carrito
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {carritoVisible && (
+          <div className="col-lg-4 col-md-12" style={{ height: '100%', padding: 0 }}>
+            <div className="card h-100 d-flex flex-column" style={{ margin: 0, border: '1px solid #dee2e6', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}>
+              <div className="card-header bg-success text-white flex-shrink-0" style={{ padding: '12px 15px', borderBottom: '1px solid #dee2e6' }}>
+                <div className="d-flex justify-content-between align-items-center">
+                  <h6 className="mb-0" style={{ fontSize: '1rem', margin: 0 }}>
+                    <i className="fas fa-shopping-cart me-2"></i> 
+                    <span className="d-none d-sm-inline">Carrito</span>
+                    <span className="badge bg-light text-dark ms-2" style={{ fontSize: '0.8rem' }}>{carrito.length}</span>
+                  </h6>
+                  <button 
+                    className="btn btn-sm btn-outline-light" 
+                    onClick={() => setCarritoVisible(false)}
+                    title="Ocultar carrito"
+                    style={{ fontSize: '0.8rem', padding: '4px 8px' }}
+                  >
+                    <i className="fas fa-times"></i>
+                  </button>
+                </div>
+              </div>
+
+              <div className="card-body p-3 flex-grow-1" style={{ overflowY: 'auto' }}>
+                {carrito.length === 0 ? (
+                  <div className="text-center py-4">
+                    <i className="fas fa-shopping-cart fa-3x text-muted mb-3"></i>
+                    <h6 className="text-muted" style={{ fontSize: '1rem' }}>El carrito está vacío</h6>
+                    <p className="text-muted small" style={{ fontSize: '0.85rem' }}>Agrega productos desde la tienda para comenzar</p>
+                    <div className="mt-3">
+                      <div className="card bg-light">
+                        <div className="card-body text-center" style={{ padding: '15px' }}>
+                          <h6 className="text-muted" style={{ fontSize: '1.1rem', margin: 0 }}>Total: Bs 0.00</h6>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mb-3">
+                      <h6 className="mb-3" style={{ fontSize: '1rem', margin: 0 }}><i className="fas fa-list me-2"></i> Productos seleccionados</h6>
+                      <div className="space-y-2">
+                        {carrito.map((item, idx) => (
+                          <div key={idx} className="card border-0 shadow-sm mb-2" style={{ fontSize: '0.9rem' }}>
+                            <div className="card-body p-3" style={{ padding: '12px' }}>
+                              <div className="d-flex align-items-center">
+                                <div className="me-3 flex-shrink-0">
+                                  {item.imagen ? (
+                                    <img 
+                                      src={`http://${window.location.hostname}:3001/uploads/${item.imagen}`} 
+                                      alt={item.nombre} 
+                                      style={{ width: '50px', height: '50px', objectFit: 'cover', borderRadius: '4px' }} 
+                                      className="img-thumbnail"
+                                    />
+                                  ) : (
+                                    <div className="bg-light d-flex align-items-center justify-content-center" 
+                                         style={{ width: '50px', height: '50px', borderRadius: '4px' }}>
+                                      <i className="fas fa-image text-muted"></i>
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex-grow-1 min-w-0">
+                                  <div className="fw-bold small text-truncate" style={{ fontSize: '0.9rem' }}>{item.nombre}</div>
+                                  <div className="text-success fw-bold" style={{ fontSize: '0.9rem' }}>Bs {item.precio_salida}</div>
+                                  <small className="text-muted" style={{ fontSize: '0.8rem' }}>Stock: {item.stock_disponible}</small>
+                                </div>
+                                <div className="text-end flex-shrink-0">
+                                  <div className="input-group mb-2" style={{ width: '100px' }}>
+                                    <button 
+                                      className="btn btn-outline-secondary" 
+                                      type="button"
+                                      onClick={() => actualizarCantidadCarrito(item.id, item.cantidad - 1)}
+                                      disabled={item.cantidad <= 1}
+                                      style={{ fontSize: '0.9rem', padding: '6px 8px' }}
+                                    >
+                                      <i className="fas fa-minus"></i>
+                                    </button>
+                                    <input 
+                                      type="number" 
+                                      className="form-control text-center" 
+                                      value={item.cantidad || 1}
+                                      min="1"
+                                      max={item.stock_disponible}
+                                      onChange={(e) => actualizarCantidadCarrito(item.id, parseInt(e.target.value) || 1)}
+                                      style={{ 
+                                        fontSize: '1rem', 
+                                        padding: '8px 12px',
+                                        textAlign: 'center',
+                                        fontWeight: 'bold',
+                                        color: '#212529',
+                                        backgroundColor: '#ffffff',
+                                        border: '2px solid #dee2e6',
+                                        borderRadius: '4px',
+                                        width: '60px',
+                                        height: '38px'
+                                      }}
+                                    />
+                                    <button 
+                                      className="btn btn-outline-secondary" 
+                                      type="button"
+                                      onClick={() => actualizarCantidadCarrito(item.id, item.cantidad + 1)}
+                                      disabled={item.cantidad >= item.stock_disponible}
+                                      style={{ fontSize: '0.9rem', padding: '6px 8px' }}
+                                    >
+                                      <i className="fas fa-plus"></i>
+                                    </button>
+                                  </div>
+                                  <div className="fw-bold mb-2" style={{ fontSize: '0.9rem' }}>Bs {(item.precio_salida * item.cantidad).toFixed(2)}</div>
+                                  <button 
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => eliminarDelCarrito(item.id)}
+                                    title="Eliminar producto"
+                                    style={{ fontSize: '0.8rem', padding: '4px 8px' }}
+                                  >
+                                    <i className="fas fa-trash"></i>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="card bg-light mb-3">
+                      <div className="card-body text-center" style={{ padding: '15px' }}>
+                        <div className="h5 mb-0 text-success fw-bold" style={{ fontSize: '1.2rem' }}>Total: Bs {calcularTotalCarrito().toFixed(2)}</div>
+                      </div>
+                    </div>
+
+                    <div className="mb-3">
+                      <label className="form-label fw-bold" style={{ fontSize: '1rem', margin: 0, color: '#2c3e50' }}>
+                        <i className="fas fa-credit-card me-2 text-primary"></i>Forma de pago:
+                      </label>
+                      <select 
+                        className="form-select" 
+                        value={carritoFormaPago} 
+                        onChange={e => setCarritoFormaPago(e.target.value)}
+                        style={{ 
+                          fontSize: '0.95rem', 
+                          padding: '10px 12px',
+                          border: '2px solid #dee2e6',
+                          borderRadius: '6px',
+                          backgroundColor: '#ffffff'
+                        }}
+                      >
+                        <option value="Efectivo">💵 Efectivo</option>
+                        <option value="QR">📱 QR</option>
+                      </select>
+                    </div>
+
+                    <div className="mb-3">
+                      <label className="form-label fw-bold" style={{ fontSize: '1rem', margin: 0, color: '#2c3e50' }}>
+                        <i className="fas fa-user-graduate me-2 text-primary"></i>Estudiante:
+                      </label>
+                      <select 
+                        className="form-select" 
+                        value={carritoEstudianteSeleccionado} 
+                        onChange={e => setCarritoEstudianteSeleccionado(e.target.value)}
+                        style={{ 
+                          fontSize: '0.95rem', 
+                          padding: '10px 12px',
+                          border: '2px solid #dee2e6',
+                          borderRadius: '6px',
+                          backgroundColor: '#ffffff'
+                        }}
+                      >
+                        <option value="">👤 Sin estudiante asignado</option>
+                        {loadingEstudiantes ? (
+                          <option value="" disabled>Cargando estudiantes...</option>
+                        ) : estudiantes.length > 0 ? (
+                          estudiantes.map(estudiante => (
+                            <option key={estudiante.id} value={estudiante.id}>
+                              {estudiante.nombre} {estudiante.apellido_paterno} - CI: {estudiante.ci_estudiante}
+                            </option>
+                          ))
+                        ) : (
+                          <option value="" disabled>No hay estudiantes disponibles</option>
+                        )}
+                      </select>
+                      <small className="form-text text-muted" style={{ fontSize: '0.85rem', marginTop: '4px' }}>
+                        <i className="fas fa-info-circle me-1"></i>
+                        {loadingEstudiantes 
+                          ? 'Cargando lista de estudiantes...'
+                          : estudiantes.length > 0 
+                            ? `Opcional: Seleccione si la compra es para un estudiante específico (${estudiantes.length} estudiantes disponibles)`
+                            : 'No hay estudiantes registrados en el sistema'
+                        }
+                      </small>
+                    </div>
+
+                    <div className="mb-3">
+                      <label className="form-label fw-bold" style={{ fontSize: '1rem', margin: 0, color: '#2c3e50' }}>
+                        <i className="fas fa-sticky-note me-2 text-primary"></i>Observaciones:
+                      </label>
+                      <textarea 
+                        className="form-control" 
+                        rows="2" 
+                        value={carritoObservaciones} 
+                        onChange={e => setCarritoObservaciones(e.target.value)}
+                        placeholder="Observaciones adicionales sobre la compra..."
+                        style={{ 
+                          fontSize: '0.95rem', 
+                          padding: '10px 12px',
+                          border: '2px solid #dee2e6',
+                          borderRadius: '6px',
+                          backgroundColor: '#ffffff'
+                        }}
+                      ></textarea>
+                    </div>
+
+                    {error && <div className="alert alert-danger small" style={{ fontSize: '0.8rem', padding: '8px 12px', margin: '8px 0' }}>{error}</div>}
+                    {mensaje && <div className="alert alert-success small" style={{ fontSize: '0.8rem', padding: '8px 12px', margin: '8px 0' }}>{mensaje}</div>}
+                  </>
+                )}
+              </div>
+
+              {carrito.length > 0 && (
+                <div className="card-footer bg-light flex-shrink-0" style={{ padding: '12px 15px', borderTop: '1px solid #dee2e6' }}>
+                  <div className="d-grid gap-2">
+                    <button 
+                      className="btn btn-success" 
+                      onClick={procesarVentaCarrito}
+                      disabled={procesandoVenta}
+                      style={{ fontSize: '0.9rem', padding: '10px 16px' }}
+                    >
+                      {procesandoVenta ? (
+                        <>
+                          <span className="spinner-border spinner-border-sm me-2"></span>
+                          Procesando venta...
+                        </>
+                      ) : (
+                        <>
+                          <i className="fas fa-cash-register me-2"></i>
+                          Procesar Venta
+                        </>
+                      )}
+                    </button>
+                    <button 
+                      className="btn btn-warning" 
+                      onClick={limpiarCarrito}
+                      style={{ fontSize: '0.9rem', padding: '10px 16px' }}
+                    >
+                      <i className="fas fa-trash me-2"></i> Vaciar carrito
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+
+    </div>
+  );
+}
+
+export default Tienda;

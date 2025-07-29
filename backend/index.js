@@ -1,0 +1,2466 @@
+const express = require('express');
+const cors = require('cors');
+const jwt = require('jsonwebtoken');
+const pool = require('./config');
+const whatsappRoutes = require('./whatsappRoutes');
+const uploadRoutes = require('./uploadRoutes');
+const comprobantesRoutes = require('./comprobantesRoutes');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+const app = express();
+app.use(cors());
+app.use(express.json());
+const { authMiddleware } = require('./middleware/auth');
+
+// Configuración de multer para subir imágenes
+const storage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    const dir = path.join(__dirname, 'uploads');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+    cb(null, dir);
+  },
+  filename: function (req, file, cb) {
+    const ext = path.extname(file.originalname);
+    const name = file.fieldname + '-' + Date.now() + ext;
+    cb(null, name);
+  }
+});
+
+// ===== NUEVOS ENDPOINTS PARA SISTEMA DE INVENTARIO =====
+
+// Registrar compra de la administradora
+app.post('/api/compras-administradora', authMiddleware, async (req, res) => {
+  try {
+    const { proveedor, fecha_compra, observaciones, productos } = req.body;
+    const usuario_id = req.user.id;
+    
+    if (!proveedor || !fecha_compra || !productos || productos.length === 0) {
+      return res.status(400).json({ ok: false, message: 'Datos incompletos' });
+    }
+    
+    // Iniciar transacción
+    await pool.query('START TRANSACTION');
+    
+    try {
+      // Insertar compra principal
+      const [compraResult] = await pool.query(
+        'INSERT INTO compras_administradora (usuario_id, proveedor, fecha_compra, observaciones) VALUES (?, ?, ?, ?)',
+        [usuario_id, proveedor, fecha_compra, observaciones || null]
+      );
+      
+      const compra_id = compraResult.insertId;
+      let total_compra = 0;
+      
+      // Insertar detalles de productos
+      for (const producto of productos) {
+        const { nombre, descripcion, costo_unitario, precio_venta_sugerido, cantidad, fecha_vencimiento, categoria } = producto;
+        
+        if (!nombre || !costo_unitario || !precio_venta_sugerido || !cantidad) {
+          throw new Error('Datos de producto incompletos');
+        }
+        
+        await pool.query(
+          `INSERT INTO detalle_compras (compra_id, nombre_producto, descripcion, costo_unitario, 
+           precio_venta_sugerido, cantidad, fecha_vencimiento, categoria) 
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [compra_id, nombre, descripcion || null, costo_unitario, precio_venta_sugerido, cantidad, fecha_vencimiento || null, categoria || null]
+        );
+        
+        total_compra += costo_unitario * cantidad;
+      }
+      
+      // Registrar egreso automáticamente
+      await pool.query(
+        `INSERT INTO movimientos_egresos (compra_id, monto, fecha, concepto, observaciones, usuario_registro)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [compra_id, total_compra, fecha_compra, 'Compra de productos para inventario', `Compra de ${proveedor}`, usuario_id]
+      );
+      
+      await pool.query('COMMIT');
+      res.json({ ok: true, message: 'Compra registrada exitosamente', compra_id });
+      
+    } catch (error) {
+      await pool.query('ROLLBACK');
+      throw error;
+    }
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al registrar compra', error: error.message });
+  }
+});
+
+// Obtener lista de compras de la administradora
+app.get('/api/compras-administradora', authMiddleware, async (req, res) => {
+  try {
+    const { fecha_inicio, fecha_fin, proveedor } = req.query;
+    
+    let query = `
+      SELECT ca.*, u.nombre_completo as usuario_nombre,
+             COUNT(dc.id) as total_productos,
+             SUM(dc.costo_unitario * dc.cantidad) as total_compra
+      FROM compras_administradora ca
+      LEFT JOIN usuarios u ON ca.usuario_id = u.id
+      LEFT JOIN detalle_compras dc ON ca.id = dc.compra_id
+      WHERE 1=1
+    `;
+    const params = [];
+    
+    if (fecha_inicio && fecha_fin) {
+      query += ' AND DATE(ca.fecha_compra) BETWEEN DATE(?) AND DATE(?)';
+      params.push(fecha_inicio, fecha_fin);
+    }
+    
+    if (proveedor) {
+      query += ' AND ca.proveedor LIKE ?';
+      params.push(`%${proveedor}%`);
+    }
+    
+    query += ' GROUP BY ca.id ORDER BY ca.fecha_compra DESC';
+    
+    const [rows] = await pool.query(query, params);
+    res.json({ ok: true, compras: rows });
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener compras', error: error.message });
+  }
+});
+
+// Obtener detalle de una compra específica
+app.get('/api/compras-administradora/:id', authMiddleware, async (req, res) => {
+  try {
+    const compra_id = req.params.id;
+    
+    // Obtener información de la compra
+    const [compraRows] = await pool.query(
+      `SELECT ca.*, u.nombre_completo as usuario_nombre
+       FROM compras_administradora ca
+       LEFT JOIN usuarios u ON ca.usuario_id = u.id
+       WHERE ca.id = ?`,
+      [compra_id]
+    );
+    
+    if (compraRows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Compra no encontrada' });
+    }
+    
+    // Obtener productos de la compra
+    const [productosRows] = await pool.query(
+      `SELECT dc.*, 
+             COALESCE(SUM(ia.cantidad_asignada), 0) as cantidad_distribuida,
+             (dc.cantidad - COALESCE(SUM(ia.cantidad_asignada), 0)) as cantidad_disponible
+       FROM detalle_compras dc
+       LEFT JOIN inventario_almacenes ia ON dc.id = ia.detalle_compra_id
+       WHERE dc.compra_id = ?
+       GROUP BY dc.id`,
+      [compra_id]
+    );
+    
+    const compra = compraRows[0];
+    compra.productos = productosRows;
+    
+    res.json({ ok: true, compra });
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener detalle de compra', error: error.message });
+  }
+});
+
+// Distribuir productos a almacenes
+app.post('/api/distribuir-productos', authMiddleware, async (req, res) => {
+  try {
+    const { distribuciones } = req.body;
+    const usuario_id = req.user.id;
+    
+    if (!distribuciones || distribuciones.length === 0) {
+      return res.status(400).json({ ok: false, message: 'No hay distribuciones para procesar' });
+    }
+    
+    await pool.query('START TRANSACTION');
+    
+    try {
+      for (const dist of distribuciones) {
+        const { detalle_compra_id, almacen_id, cantidad_asignada, precio_venta_final } = dist;
+        
+        if (!detalle_compra_id || !almacen_id || !cantidad_asignada || cantidad_asignada <= 0) {
+          throw new Error('Datos de distribución incompletos');
+        }
+        
+        // Verificar disponibilidad
+        const [disponibleRows] = await pool.query(
+          `SELECT dc.cantidad - COALESCE(SUM(ia.cantidad_asignada), 0) as disponible
+           FROM detalle_compras dc
+           LEFT JOIN inventario_almacenes ia ON dc.id = ia.detalle_compra_id
+           WHERE dc.id = ?
+           GROUP BY dc.id`,
+          [detalle_compra_id]
+        );
+        
+        if (disponibleRows.length === 0 || disponibleRows[0].disponible < cantidad_asignada) {
+          throw new Error('Cantidad no disponible para distribución');
+        }
+        
+        // Insertar en inventario de almacenes
+        await pool.query(
+          `INSERT INTO inventario_almacenes (detalle_compra_id, almacen_id, cantidad_asignada, 
+           stock_actual, precio_venta_final, usuario_asigno, fecha_asignacion)
+           VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+          [detalle_compra_id, almacen_id, cantidad_asignada, cantidad_asignada, precio_venta_final, usuario_id]
+        );
+      }
+      
+      await pool.query('COMMIT');
+      res.json({ ok: true, message: 'Productos distribuidos exitosamente' });
+      
+    } catch (error) {
+      await pool.query('ROLLBACK');
+      throw error;
+    }
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al distribuir productos', error: error.message });
+  }
+});
+
+// Obtener inventario de un almacén específico
+app.get('/api/inventario-almacen/:almacen_id', authMiddleware, async (req, res) => {
+  try {
+    const almacen_id = req.params.almacen_id;
+    const { categoria, busqueda } = req.query;
+    
+    let query = `
+      SELECT ia.*, dc.nombre_producto, dc.descripcion, dc.costo_unitario, dc.categoria,
+             dc.fecha_vencimiento, ca.proveedor, ca.fecha_compra,
+             a.nombre as almacen_nombre
+      FROM inventario_almacenes ia
+      JOIN detalle_compras dc ON ia.detalle_compra_id = dc.id
+      JOIN compras_administradora ca ON dc.compra_id = ca.id
+      JOIN almacenes a ON ia.almacen_id = a.id
+      WHERE ia.almacen_id = ? AND ia.stock_actual > 0
+    `;
+    const params = [almacen_id];
+    
+    if (categoria) {
+      query += ' AND dc.categoria = ?';
+      params.push(categoria);
+    }
+    
+    if (busqueda) {
+      query += ' AND (dc.nombre_producto LIKE ? OR dc.descripcion LIKE ?)';
+      params.push(`%${busqueda}%`, `%${busqueda}%`);
+    }
+    
+    query += ' ORDER BY dc.nombre_producto';
+    
+    const [rows] = await pool.query(query, params);
+    res.json({ ok: true, inventario: rows });
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener inventario', error: error.message });
+  }
+});
+
+// Nueva ruta para registrar ventas con el nuevo sistema
+app.post('/api/ventas-inventario', authMiddleware, async (req, res) => {
+  try {
+    const { inventario_almacen_id, almacen_id, cantidad, precio_venta, forma_pago, estudiante_id, observaciones, transaccion_id } = req.body;
+    const usuario_id = req.user.id;
+    
+    if (!inventario_almacen_id || !almacen_id || !cantidad || cantidad <= 0 || !forma_pago) {
+      return res.status(400).json({ ok: false, message: 'Datos incompletos o inválidos' });
+    }
+    
+    // Verificar stock disponible
+    const [stockRows] = await pool.query(
+      `SELECT ia.stock_actual, ia.precio_venta_final, dc.costo_unitario, dc.nombre_producto
+       FROM inventario_almacenes ia
+       JOIN detalle_compras dc ON ia.detalle_compra_id = dc.id
+       WHERE ia.id = ? AND ia.almacen_id = ?`,
+      [inventario_almacen_id, almacen_id]
+    );
+    
+    if (stockRows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Producto no encontrado en el inventario' });
+    }
+    
+    const { stock_actual, precio_venta_final, costo_unitario, nombre_producto } = stockRows[0];
+    const precioVentaFinal = precio_venta || precio_venta_final;
+    
+    if (cantidad > stock_actual) {
+      return res.status(400).json({ ok: false, message: 'Stock insuficiente' });
+    }
+    
+    await pool.query('START TRANSACTION');
+    
+    try {
+      // Descontar del inventario
+      await pool.query(
+        'UPDATE inventario_almacenes SET stock_actual = stock_actual - ? WHERE id = ?',
+        [cantidad, inventario_almacen_id]
+      );
+      
+      // Calcular ganancia unitaria
+      const ganancia_unitaria = precioVentaFinal - costo_unitario;
+      
+      // Registrar venta
+      const fechaHoraActual = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      await pool.query(
+        `INSERT INTO ventas (usuario_id, inventario_almacen_id, almacen_id, cantidad, precio_venta, 
+         costo_unitario, ganancia_unitaria, forma_pago, estudiante_id, observaciones, transaccion_id, fecha)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [usuario_id, inventario_almacen_id, almacen_id, cantidad, precioVentaFinal, costo_unitario, 
+         ganancia_unitaria, forma_pago, estudiante_id || null, observaciones || null, transaccion_id || null, fechaHoraActual]
+      );
+      
+      // Registrar ingreso automáticamente
+      const totalVenta = precioVentaFinal * cantidad;
+      await pool.query(
+        `INSERT INTO ingresos (monto, fecha, rubro, detalle, estudiante_id, forma_pago, usuario_registro, observaciones)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [totalVenta, fechaHoraActual.split(' ')[0], 'ventas_productos', 
+         `Venta de ${cantidad} ${nombre_producto} a Bs ${precioVentaFinal} c/u`, 
+         estudiante_id || null, forma_pago, usuario_id, observaciones || null]
+      );
+      
+      await pool.query('COMMIT');
+      res.json({ ok: true, message: 'Venta registrada correctamente' });
+      
+    } catch (error) {
+      await pool.query('ROLLBACK');
+      throw error;
+    }
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al registrar venta', error: error.message });
+  }
+});
+
+// Obtener reportes de ventas con el nuevo sistema
+app.get('/api/reportes-ventas-inventario', authMiddleware, async (req, res) => {
+  try {
+    const { usuario_id, almacen_id, fecha_inicio, fecha_fin, forma_pago } = req.query;
+    
+    let query = `
+      SELECT v.*, u.nombre_completo as usuario_nombre, a.nombre as almacen_nombre,
+             dc.nombre_producto, dc.categoria, CONCAT(e.nombre, ' ', e.apellido_paterno, ' ', e.apellido_materno) as estudiante_nombre,
+             (v.precio_venta * v.cantidad) as total_venta,
+             (v.ganancia_unitaria * v.cantidad) as ganancia_total
+      FROM ventas v
+      LEFT JOIN usuarios u ON v.usuario_id = u.id
+      LEFT JOIN almacenes a ON v.almacen_id = a.id
+      LEFT JOIN inventario_almacenes ia ON v.inventario_almacen_id = ia.id
+      LEFT JOIN detalle_compras dc ON ia.detalle_compra_id = dc.id
+      LEFT JOIN estudiantes e ON v.estudiante_id = e.id
+      WHERE v.inventario_almacen_id IS NOT NULL
+    `;
+    const params = [];
+    
+    if (usuario_id) {
+      query += ' AND v.usuario_id = ?';
+      params.push(usuario_id);
+    }
+    
+    if (almacen_id) {
+      query += ' AND v.almacen_id = ?';
+      params.push(almacen_id);
+    }
+    
+    if (fecha_inicio && fecha_fin) {
+      query += ' AND DATE(v.fecha) BETWEEN DATE(?) AND DATE(?)';
+      params.push(fecha_inicio, fecha_fin);
+    }
+    
+    if (forma_pago && forma_pago !== 'todos') {
+      query += ' AND v.forma_pago = ?';
+      params.push(forma_pago);
+    }
+    
+    query += ' ORDER BY v.fecha DESC';
+    
+    const [rows] = await pool.query(query, params);
+    
+    // Calcular totales
+    const totales = rows.reduce((acc, venta) => {
+      acc.total_ventas += parseFloat(venta.total_venta);
+      acc.total_ganancias += parseFloat(venta.ganancia_total);
+      acc.total_costos += parseFloat(venta.costo_unitario * venta.cantidad);
+      return acc;
+    }, { total_ventas: 0, total_ganancias: 0, total_costos: 0 });
+    
+    res.json({ ok: true, ventas: rows, totales });
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener reporte de ventas', error: error.message });
+  }
+});
+
+// Obtener resumen de ganancias y pérdidas
+app.get('/api/resumen-ganancias-perdidas', authMiddleware, async (req, res) => {
+  try {
+    const { fecha_inicio, fecha_fin, almacen_id } = req.query;
+    
+    let whereConditions = [];
+    let params = [];
+    
+    if (fecha_inicio && fecha_fin) {
+      whereConditions.push('DATE(v.fecha) BETWEEN DATE(?) AND DATE(?)');
+      params.push(fecha_inicio, fecha_fin);
+    }
+    
+    if (almacen_id) {
+      whereConditions.push('v.almacen_id = ?');
+      params.push(almacen_id);
+    }
+    
+    const whereClause = whereConditions.length > 0 ? 'WHERE ' + whereConditions.join(' AND ') : '';
+    
+    // Resumen por almacén
+    const [resumenAlmacenes] = await pool.query(`
+      SELECT a.nombre as almacen_nombre,
+             COUNT(v.id) as total_ventas,
+             SUM(v.cantidad) as productos_vendidos,
+             SUM(v.precio_venta * v.cantidad) as ingresos_totales,
+             SUM(v.costo_unitario * v.cantidad) as costos_totales,
+             SUM(v.ganancia_unitaria * v.cantidad) as ganancias_totales
+      FROM ventas v
+      JOIN almacenes a ON v.almacen_id = a.id
+      ${whereClause}
+      GROUP BY v.almacen_id, a.nombre
+      ORDER BY ganancias_totales DESC
+    `, params);
+    
+    // Resumen por categoría
+    const [resumenCategorias] = await pool.query(`
+      SELECT dc.categoria,
+             COUNT(v.id) as total_ventas,
+             SUM(v.cantidad) as productos_vendidos,
+             SUM(v.precio_venta * v.cantidad) as ingresos_totales,
+             SUM(v.ganancia_unitaria * v.cantidad) as ganancias_totales
+      FROM ventas v
+      JOIN inventario_almacenes ia ON v.inventario_almacen_id = ia.id
+      JOIN detalle_compras dc ON ia.detalle_compra_id = dc.id
+      ${whereClause}
+      GROUP BY dc.categoria
+      ORDER BY ganancias_totales DESC
+    `, params);
+    
+    // Totales generales
+    const [totalesGenerales] = await pool.query(`
+      SELECT SUM(v.precio_venta * v.cantidad) as ingresos_totales,
+             SUM(v.costo_unitario * v.cantidad) as costos_totales,
+             SUM(v.ganancia_unitaria * v.cantidad) as ganancias_totales,
+             COUNT(v.id) as total_transacciones
+      FROM ventas v
+      ${whereClause}
+    `, params);
+    
+    res.json({ 
+      ok: true, 
+      resumen_almacenes: resumenAlmacenes,
+      resumen_categorias: resumenCategorias,
+      totales_generales: totalesGenerales[0] || { ingresos_totales: 0, costos_totales: 0, ganancias_totales: 0, total_transacciones: 0 }
+    });
+    
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener resumen', error: error.message });
+  }
+});
+
+// ===== FIN NUEVOS ENDPOINTS =====
+const upload = multer({ storage });
+
+// Rutas de WhatsApp
+app.use('/api/whatsapp', whatsappRoutes);
+
+// Rutas de upload
+app.use('/api/upload', uploadRoutes);
+
+// Rutas de comprobantes
+app.use('/api/comprobantes', comprobantesRoutes);
+
+// Clave secreta para JWT
+const JWT_SECRET = process.env.JWT_SECRET || 'tu_clave_secreta_super_segura_2024';
+
+app.get('/api/ping', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ ok: true, message: 'Conexión a la base de datos exitosa' });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error de conexión', error: error.message });
+  }
+});
+
+app.get('/api/usuarios', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT u.id, u.usuario, u.nombre_completo AS nombre, r.nombre AS rol, u.rol_id
+      FROM usuarios u
+      LEFT JOIN roles r ON u.rol_id = r.id
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener usuarios', error: error.message });
+  }
+});
+
+// Obtener un usuario por ID
+app.get('/api/usuarios/:id', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT u.id, u.usuario, u.nombre_completo AS nombre, r.nombre AS rol, u.rol_id
+      FROM usuarios u
+      LEFT JOIN roles r ON u.rol_id = r.id
+      WHERE u.id = ?
+    `, [req.params.id]);
+    if (rows.length === 0) return res.status(404).json({ ok: false, message: 'Usuario no encontrado' });
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener usuario', error: error.message });
+  }
+});
+
+// Crear usuario
+app.post('/api/usuarios', authMiddleware, async (req, res) => {
+  try {
+    const { usuario, password, nombre, rol_id } = req.body;
+    
+    // Validar datos requeridos
+    if (!usuario || !password || !nombre || !rol_id) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'Todos los campos son requeridos: usuario, password, nombre, rol_id' 
+      });
+    }
+
+    // Verificar si el usuario ya existe
+    const [existingUser] = await pool.query(
+      'SELECT id FROM usuarios WHERE usuario = ?',
+      [usuario]
+    );
+
+    if (existingUser.length > 0) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'El nombre de usuario ya existe' 
+      });
+    }
+
+    // Insertar nuevo usuario
+    const [result] = await pool.query(
+      'INSERT INTO usuarios (usuario, password, nombre_completo, rol_id) VALUES (?, ?, ?, ?)',
+      [usuario, password, nombre, rol_id]
+    );
+    
+    console.log('Usuario creado con ID:', result.insertId);
+    
+    res.json({ 
+      ok: true, 
+      id: result.insertId,
+      message: 'Usuario creado exitosamente'
+    });
+  } catch (error) {
+    console.error('Error al crear usuario:', error);
+    
+    // Manejar errores específicos de MySQL
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'El nombre de usuario ya existe' 
+      });
+    }
+    
+    res.status(500).json({ 
+      ok: false, 
+      message: 'Error al crear usuario', 
+      error: error.message 
+    });
+  }
+});
+
+// Actualizar usuario
+app.put('/api/usuarios/:id', authMiddleware, async (req, res) => {
+  try {
+    const { usuario, password, nombre, rol_id } = req.body;
+    await pool.query(
+      'UPDATE usuarios SET usuario=?, password=?, nombre_completo=?, rol_id=? WHERE id=?',
+      [usuario, password, nombre, rol_id, req.params.id]
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar usuario', error: error.message });
+  }
+});
+
+// Eliminar usuario
+app.delete('/api/usuarios/:id', authMiddleware, async (req, res) => {
+  try {
+    await pool.query('DELETE FROM usuarios WHERE id=?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar usuario', error: error.message });
+  }
+});
+
+app.get('/api/roles', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT id, nombre FROM roles');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener roles', error: error.message });
+  }
+});
+
+// Endpoint de autenticación
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { usuario, password } = req.body;
+    
+    // Buscar usuario por usuario y password
+    const [rows] = await pool.query(`
+      SELECT u.id, u.usuario, u.nombre_completo AS nombre, u.rol_id, r.nombre AS rol
+      FROM usuarios u
+      LEFT JOIN roles r ON u.rol_id = r.id
+      WHERE u.usuario = ? AND u.password = ?
+    `, [usuario, password]);
+
+    if (rows.length === 0) {
+      return res.status(401).json({ 
+        ok: false, 
+        message: 'Credenciales incorrectas' 
+      });
+    }
+
+    const user = rows[0];
+
+    // Verificar que el usuario sea administrador, director o tienda (rol_id = 1, 2, 3)
+    if (user.rol_id !== 1 && user.rol_id !== 2 && user.rol_id !== 3) {
+      return res.status(403).json({ 
+        ok: false, 
+        message: 'Acceso denegado. Solo administradores, directores y tiendas pueden acceder al sistema.' 
+      });
+    }
+
+    // Generar token JWT
+    const token = jwt.sign(
+      {
+        id: user.id,
+        usuario: user.usuario,
+        nombre: user.nombre,
+        rol: user.rol,
+        rol_id: user.rol_id
+      },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    // Login exitoso
+    res.json({
+      ok: true,
+      message: 'Login exitoso',
+      token,
+      user: {
+        id: user.id,
+        usuario: user.usuario,
+        nombre: user.nombre,
+        rol: user.rol
+      }
+    });
+
+  } catch (error) {
+    res.status(500).json({ 
+      ok: false, 
+      message: 'Error en la autenticación', 
+      error: error.message 
+    });
+  }
+});
+
+// Endpoint para verificar token
+app.get('/api/auth/verify', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({
+        ok: false,
+        message: 'Token de acceso requerido'
+      });
+    }
+
+    const token = authHeader.substring(7);
+    const decoded = jwt.verify(token, JWT_SECRET);
+    
+    res.json({
+      ok: true,
+      user: {
+        id: decoded.id,
+        usuario: decoded.usuario,
+        nombre: decoded.nombre,
+        rol: decoded.rol
+      }
+    });
+  } catch (error) {
+    if (error.name === 'TokenExpiredError') {
+      return res.status(401).json({
+        ok: false,
+        message: 'Token expirado'
+      });
+    }
+    
+    return res.status(401).json({
+      ok: false,
+      message: 'Token inválido'
+    });
+  }
+});
+
+// Endpoints para Formularios de Inscripción
+
+// Endpoints para Estudiantes e Inscripciones (reemplazando formularios_inscripcion)
+
+// --- CRUD para Becas ---
+// Obtener todas las becas
+app.get('/api/becas', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM becas');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener becas', error: error.message });
+  }
+});
+
+// Crear una beca
+app.post('/api/becas', authMiddleware, async (req, res) => {
+  try {
+    const { descripcion, descuento } = req.body;
+    const [result] = await pool.query('INSERT INTO becas (descripcion, descuento) VALUES (?, ?)', [descripcion, descuento]);
+    res.json({ ok: true, id: result.insertId });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al crear beca', error: error.message });
+  }
+});
+
+// Actualizar una beca
+app.put('/api/becas/:id', async (req, res) => {
+  try {
+    const { descripcion, descuento } = req.body;
+    await pool.query('UPDATE becas SET descripcion=?, descuento=? WHERE id=?', [descripcion, descuento, req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar beca', error: error.message });
+  }
+});
+
+// Eliminar una beca
+app.delete('/api/becas/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM becas WHERE id=?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar beca', error: error.message });
+  }
+});
+
+// --- CRUD para Niveles ---
+app.get('/api/niveles', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM nivel');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener niveles', error: error.message });
+  }
+});
+
+app.post('/api/niveles', authMiddleware, async (req, res) => {
+  try {
+    const { nombre, precio } = req.body;
+    const [result] = await pool.query('INSERT INTO nivel (nombre, precio) VALUES (?, ?)', [nombre, precio]);
+    res.json({ ok: true, id: result.insertId, nombre, precio });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al crear nivel', error: error.message });
+  }
+});
+
+app.put('/api/niveles/:id', async (req, res) => {
+  try {
+    const { nombre, precio } = req.body;
+    await pool.query('UPDATE nivel SET nombre=?, precio=? WHERE id=?', [nombre, precio, req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar nivel', error: error.message });
+  }
+});
+
+app.delete('/api/niveles/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM nivel WHERE id=?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar nivel', error: error.message });
+  }
+});
+
+// --- CRUD para Cursos ---
+app.get('/api/cursos', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM curso');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener cursos', error: error.message });
+  }
+});
+
+app.post('/api/cursos', async (req, res) => {
+  try {
+    const { nivel_id, nombre } = req.body;
+    const [result] = await pool.query('INSERT INTO curso (nivel_id, nombre) VALUES (?, ?)', [nivel_id, nombre]);
+    res.json({ ok: true, id: result.insertId, nivel_id, nombre });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al crear curso', error: error.message });
+  }
+});
+
+app.put('/api/cursos/:id', async (req, res) => {
+  try {
+    const { nivel_id, nombre } = req.body;
+    await pool.query('UPDATE curso SET nivel_id=?, nombre=? WHERE id=?', [nivel_id, nombre, req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar curso', error: error.message });
+  }
+});
+
+app.delete('/api/cursos/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM curso WHERE id=?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar curso', error: error.message });
+  }
+});
+
+// --- CRUD para Bloques ---
+app.get('/api/bloques', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM bloque');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener bloques', error: error.message });
+  }
+});
+
+app.post('/api/bloques', async (req, res) => {
+  try {
+    const { descripcion } = req.body;
+    
+    // Validar campos obligatorios
+    if (!descripcion) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'El campo descripcion es obligatorio' 
+      });
+    }
+
+    const [result] = await pool.query('INSERT INTO bloque (descripcion) VALUES (?)', [descripcion]);
+    res.json({ ok: true, id: result.insertId, descripcion });
+  } catch (error) {
+    console.error('Error al crear bloque:', error);
+    res.status(500).json({ ok: false, message: 'Error al crear bloque', error: error.message });
+  }
+});
+
+app.put('/api/bloques/:id', async (req, res) => {
+  try {
+    const { descripcion } = req.body;
+    
+    // Validar campos obligatorios
+    if (!descripcion) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'El campo descripcion es obligatorio' 
+      });
+    }
+
+    await pool.query('UPDATE bloque SET descripcion=? WHERE id=?', [descripcion, req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Error al actualizar bloque:', error);
+    res.status(500).json({ ok: false, message: 'Error al actualizar bloque', error: error.message });
+  }
+});
+
+app.delete('/api/bloques/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM bloque WHERE id=?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar bloque', error: error.message });
+  }
+});
+
+// --- CRUD para Bloques Generales ---
+app.get('/api/bloques-generales', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM bloque');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener bloques', error: error.message });
+  }
+});
+
+app.post('/api/bloques-generales', async (req, res) => {
+  try {
+    const { descripcion } = req.body;
+    const [result] = await pool.query('INSERT INTO bloque (descripcion) VALUES (?)', [descripcion]);
+    res.json({ ok: true, id: result.insertId, descripcion });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al crear bloque', error: error.message });
+  }
+});
+
+app.put('/api/bloques-generales/:id', async (req, res) => {
+  try {
+    const { descripcion } = req.body;
+    await pool.query('UPDATE bloque SET descripcion=? WHERE id=?', [descripcion, req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar bloque', error: error.message });
+  }
+});
+
+app.delete('/api/bloques-generales/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM bloque WHERE id=?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar bloque', error: error.message });
+  }
+});
+
+// --- CRUD para bloque_curso (asignación de bloques a cursos) ---
+app.get('/api/bloque_curso', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM bloque_curso');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener asignaciones', error: error.message });
+  }
+});
+
+app.post('/api/bloque_curso', async (req, res) => {
+  try {
+    const { bloque_id, curso_id } = req.body;
+    const [result] = await pool.query('INSERT INTO bloque_curso (bloque_id, curso_id) VALUES (?, ?)', [bloque_id, curso_id]);
+    res.json({ ok: true, id: result.insertId, bloque_id, curso_id });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al asignar bloque a curso', error: error.message });
+  }
+});
+
+app.delete('/api/bloque_curso/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM bloque_curso WHERE id=?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar asignación', error: error.message });
+  }
+});
+
+// Implementar endpoints para compromiso_economico y pagos_realizados
+
+// Crear un compromiso económico
+app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
+  try {
+    const { id_estudiante, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion } = req.body;
+    
+    // Validaciones básicas
+    if (!id_estudiante) {
+      return res.status(400).json({ ok: false, message: 'El ID del estudiante es obligatorio' });
+    }
+    
+    if (!total_cuotas || !total_material || !total_general) {
+      return res.status(400).json({ ok: false, message: 'Los montos son obligatorios' });
+    }
+
+    // Verificar si ya existe un compromiso para este estudiante
+    const [existingCompromiso] = await pool.query(
+      'SELECT id FROM compromiso_economico WHERE id_estudiante = ?',
+      [id_estudiante]
+    );
+    
+    if (existingCompromiso.length > 0) {
+      return res.status(400).json({ ok: false, message: 'Ya existe un compromiso económico para este estudiante' });
+    }
+
+    const [result] = await pool.query(
+      `INSERT INTO compromiso_economico (id_estudiante, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id_estudiante, id_beca || null, meses_beca || null, total_cuotas, total_material, total_general, cuotas || 10, descuento_aplicado || 0, observacion || null]
+    );
+    
+    res.json({ ok: true, id: result.insertId, message: 'Compromiso económico registrado correctamente' });
+  } catch (error) {
+    console.error('Error al crear compromiso:', error);
+    
+    // Manejo específico de errores
+    if (error.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(400).json({ ok: false, message: 'El estudiante o la beca especificada no existe' });
+    }
+    
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(400).json({ ok: false, message: 'Ya existe un compromiso para este estudiante' });
+    }
+    
+    res.status(500).json({ ok: false, message: 'Error interno del servidor al crear compromiso', error: error.message });
+  }
+});
+
+// Obtener el compromiso económico de un estudiante
+app.get('/api/compromiso-economico/:id_estudiante', async (req, res) => {
+  try {
+    const { id_estudiante } = req.params;
+    const [rows] = await pool.query('SELECT * FROM compromiso_economico WHERE id_estudiante = ? ORDER BY fecha_creacion DESC LIMIT 1', [id_estudiante]);
+    if (rows.length === 0) return res.status(404).json({ ok: false, message: 'Compromiso no encontrado' });
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener compromiso', error: error.message });
+  }
+});
+
+// Registrar un pago realizado
+app.post('/api/pagos-realizados', authMiddleware, async (req, res) => {
+  try {
+    const { id_compromiso, fecha_pago, monto, tipo_pago, detalle, observacion, mes, anio, forma_pago, numero_comprobante, nit_ci } = req.body;
+    
+    // Validaciones básicas
+    if (!id_compromiso || !fecha_pago || !monto || !tipo_pago) {
+      return res.status(400).json({ ok: false, message: 'Los campos id_compromiso, fecha_pago, monto y tipo_pago son obligatorios' });
+    }
+
+    const [result] = await pool.query(
+      `INSERT INTO pagos_realizados (id_compromiso, fecha_pago, monto, tipo_pago, detalle, observacion, mes, anio, forma_pago, numero_comprobante, nit_ci)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id_compromiso, fecha_pago, monto, tipo_pago, detalle || null, observacion || 'ninguna observación', mes || null, anio || null, forma_pago || null, numero_comprobante || null, nit_ci || null]
+    );
+
+    // --- Registro automático en ingresos ---
+    // Buscar el estudiante relacionado al compromiso
+    const [compromisoRows] = await pool.query(
+      `SELECT id_estudiante FROM compromiso_economico WHERE id = ?`,
+      [id_compromiso]
+    );
+    const estudiante_id = compromisoRows[0]?.id_estudiante || null;
+
+    // Determinar el rubro
+    let rubro = '';
+    if (tipo_pago === 'cuota' || tipo_pago === 'material' || tipo_pago === 'ambos') {
+      rubro = 'cuotas_material';
+    }
+    // Solo registrar si el rubro es válido
+    if (rubro) {
+      await pool.query(
+        `INSERT INTO ingresos (monto, fecha, rubro, detalle, estudiante_id, forma_pago, usuario_registro, observaciones)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [monto, fecha_pago, rubro, detalle, estudiante_id, forma_pago, null, null]
+      );
+    }
+    // --- Fin registro automático ---
+
+    res.json({ ok: true, id: result.insertId, message: 'Pago registrado correctamente' });
+  } catch (error) {
+    console.error('Error al registrar pago:', error);
+    
+    // Manejo específico de errores
+    if (error.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(400).json({ ok: false, message: 'El compromiso especificado no existe' });
+    }
+    
+    res.status(500).json({ ok: false, message: 'Error interno del servidor al registrar pago', error: error.message });
+  }
+});
+
+// Obtener todos los pagos realizados de un compromiso
+app.get('/api/pagos-realizados/:id_compromiso', async (req, res) => {
+  try {
+    const { id_compromiso } = req.params;
+    const [rows] = await pool.query('SELECT * FROM pagos_realizados WHERE id_compromiso = ? ORDER BY fecha_pago', [id_compromiso]);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener pagos', error: error.message });
+  }
+});
+
+// Eliminar un pago realizado
+app.delete('/api/pagos-realizados/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM pagos_realizados WHERE id = ?', [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar pago', error: error.message });
+  }
+});
+
+// Endpoint para cantidad de estudiantes inscritos
+app.get('/api/dashboard/estudiantes-count', async (req, res) => {
+  try {
+    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM estudiantes WHERE estado = 'activo'");
+    res.json({ count: rows[0].count });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener cantidad de estudiantes', error: error.message });
+  }
+});
+// Endpoint para cantidad de compromisos registrados
+app.get('/api/dashboard/compromisos-count', async (req, res) => {
+  try {
+    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM compromiso_economico");
+    res.json({ count: rows[0].count });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener cantidad de compromisos', error: error.message });
+  }
+});
+// Endpoint para cantidad de usuarios
+app.get('/api/dashboard/usuarios-count', async (req, res) => {
+  try {
+    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM usuarios");
+    res.json({ count: rows[0].count });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener cantidad de usuarios', error: error.message });
+  }
+});
+
+// Endpoint para obtener ingresos académicos (pagos realizados de compromisos económicos)
+app.get('/api/ingresos-academicos', async (req, res) => {
+  try {
+    const { fechaInicio, fechaFin } = req.query;
+    let query = `
+      SELECT 
+        pr.*,
+        e.nombre as estudiante_nombre, 
+        e.apellido_paterno, 
+        e.apellido_materno,
+        e.ci_estudiante,
+        ce.total_cuotas,
+        ce.total_material,
+        ce.total_general,
+        b.descripcion as beca_descripcion,
+        b.descuento as beca_descuento
+      FROM pagos_realizados pr
+      LEFT JOIN compromiso_economico ce ON pr.id_compromiso = ce.id
+      LEFT JOIN estudiantes e ON ce.id_estudiante = e.id
+      LEFT JOIN becas b ON ce.id_beca = b.id
+      WHERE 1=1
+    `;
+    let params = [];
+    if (fechaInicio && fechaFin) {
+      query += ' AND pr.fecha_pago BETWEEN ? AND ?';
+      params.push(fechaInicio, fechaFin);
+    }
+    query += ' ORDER BY pr.fecha_pago DESC';
+    
+    const [rows] = await pool.query(query, params);
+    
+    // Sumar el total general
+    const total = rows.reduce((acc, curr) => acc + Number(curr.monto), 0);
+    
+    // Sumar por forma de pago
+    const totalesPorForma = {};
+    rows.forEach(r => {
+      const forma = (r.forma_pago || 'otro').toLowerCase();
+      if (!totalesPorForma[forma]) totalesPorForma[forma] = 0;
+      totalesPorForma[forma] += Number(r.monto);
+    });
+    
+    // Unir nombre completo y formatear datos
+    const ingresos = rows.map(r => ({
+      id: r.id,
+      fecha: r.fecha_pago,
+      monto: r.monto,
+      forma_pago: r.forma_pago,
+      detalle: r.detalle,
+      tipo_pago: r.tipo_pago,
+      mes: r.mes,
+      anio: r.anio,
+      numero_comprobante: r.numero_comprobante,
+      nit_ci: r.nit_ci,
+      estudiante_nombre: r.estudiante_nombre ? `${r.estudiante_nombre} ${r.apellido_paterno || ''} ${r.apellido_materno || ''}`.trim() : 'Sin asignar',
+      ci_estudiante: r.ci_estudiante,
+      beca_descripcion: r.beca_descripcion,
+      beca_descuento: r.beca_descuento,
+      total_compromiso: r.total_general,
+      observacion: r.observacion
+    }));
+    
+    res.json({ ingresos, total, totalesPorForma });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener ingresos académicos', error: error.message });
+  }
+});
+
+// Endpoint para obtener ingresos por ventas de productos (usando tabla ventas)
+app.get('/api/ingresos-ventas', async (req, res) => {
+  try {
+    const { fechaInicio, fechaFin, almacen_id } = req.query;
+    let query = `SELECT v.*, 
+                 p.nombre as producto_nombre,
+                 a.nombre as almacen_nombre,
+                 e.nombre as estudiante_nombre, e.apellido_paterno, e.apellido_materno,
+                 u.nombre_completo as usuario_nombre,
+                 (v.cantidad * v.precio_venta) as monto_total
+                 FROM ventas v
+                 LEFT JOIN productos p ON v.producto_id = p.id
+                 LEFT JOIN almacenes a ON v.almacen_id = a.id
+                 LEFT JOIN estudiantes e ON v.estudiante_id = e.id
+                 LEFT JOIN usuarios u ON v.usuario_id = u.id
+                 WHERE 1=1`;
+    let params = [];
+    
+    if (fechaInicio && fechaFin) {
+      query += ' AND DATE(v.fecha) BETWEEN ? AND ?';
+      params.push(fechaInicio, fechaFin);
+    }
+    
+    if (almacen_id && almacen_id !== 'todos') {
+      query += ' AND v.almacen_id = ?';
+      params.push(almacen_id);
+    }
+    
+    query += ' ORDER BY v.fecha DESC';
+    const [rows] = await pool.query(query, params);
+    
+    // Calcular el monto total para cada venta
+    const ventasConMonto = rows.map(v => ({
+      ...v,
+      monto: Number(v.cantidad) * Number(v.precio_venta),
+      detalle: `Venta de ${v.cantidad} ${v.producto_nombre} a Bs ${Number(v.precio_venta).toFixed(2)} c/u`
+    }));
+    
+    // Sumar el total general
+    const total = ventasConMonto.reduce((acc, curr) => acc + Number(curr.monto), 0);
+    
+    // Sumar por forma de pago
+    const totalesPorForma = {};
+    ventasConMonto.forEach(v => {
+      const forma = (v.forma_pago || 'otro').toLowerCase();
+      if (!totalesPorForma[forma]) totalesPorForma[forma] = 0;
+      totalesPorForma[forma] += Number(v.monto);
+    });
+    
+    // Unir nombre completo del estudiante
+    const ingresos = ventasConMonto.map(v => ({
+      ...v,
+      estudiante_nombre: v.estudiante_nombre ? `${v.estudiante_nombre} ${v.apellido_paterno || ''} ${v.apellido_materno || ''}`.trim() : 'Sin asignar',
+      fecha: v.fecha // Mantener la fecha original
+    }));
+    
+    res.json({ ingresos, total, totalesPorForma });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener ingresos por ventas', error: error.message });
+  }
+});
+
+// Endpoint para obtener todos los ingresos (académicos + ventas)
+app.get('/api/ingresos-todos', async (req, res) => {
+  try {
+    const { fechaInicio, fechaFin, rubro } = req.query;
+    let query = `SELECT i.*, e.nombre as estudiante_nombre, e.apellido_paterno, e.apellido_materno,
+                 u.nombre_completo as usuario_nombre
+                 FROM ingresos i
+                 LEFT JOIN estudiantes e ON i.estudiante_id = e.id
+                 LEFT JOIN usuarios u ON i.usuario_registro = u.id
+                 WHERE 1=1`;
+    let params = [];
+    
+    if (fechaInicio && fechaFin) {
+      query += ' AND i.fecha BETWEEN ? AND ?';
+      params.push(fechaInicio, fechaFin);
+    }
+    
+    if (rubro && rubro !== 'todos') {
+      query += ' AND i.rubro = ?';
+      params.push(rubro);
+    }
+    
+    query += ' ORDER BY i.fecha DESC';
+    const [rows] = await pool.query(query, params);
+    
+    // Sumar el total general
+    const total = rows.reduce((acc, curr) => acc + Number(curr.monto), 0);
+    
+    // Sumar por forma de pago
+    const totalesPorForma = {};
+    rows.forEach(r => {
+      const forma = (r.forma_pago || 'otro').toLowerCase();
+      if (!totalesPorForma[forma]) totalesPorForma[forma] = 0;
+      totalesPorForma[forma] += Number(r.monto);
+    });
+    
+    // Sumar por rubro
+    const totalesPorRubro = {};
+    rows.forEach(r => {
+      const rubroKey = r.rubro || 'sin_rubro';
+      if (!totalesPorRubro[rubroKey]) totalesPorRubro[rubroKey] = 0;
+      totalesPorRubro[rubroKey] += Number(r.monto);
+    });
+    
+    // Unir nombre completo del estudiante
+    const ingresos = rows.map(r => ({
+      ...r,
+      estudiante_nombre: r.estudiante_nombre ? `${r.estudiante_nombre} ${r.apellido_paterno || ''} ${r.apellido_materno || ''}`.trim() : 'Sin asignar'
+    }));
+    
+    res.json({ ingresos, total, totalesPorForma, totalesPorRubro });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener todos los ingresos', error: error.message });
+  }
+});
+
+// Endpoints CRUD para almacenes
+app.get('/api/almacenes', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM almacenes ORDER BY id DESC');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener almacenes', error: error.message });
+  }
+});
+
+app.post('/api/almacenes', async (req, res) => {
+  try {
+    const { nombre, descripcion } = req.body;
+    const [result] = await pool.query('INSERT INTO almacenes (nombre, descripcion) VALUES (?, ?)', [nombre, descripcion]);
+    res.json({ ok: true, id: result.insertId });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al crear almacén', error: error.message });
+  }
+});
+
+app.put('/api/almacenes/:id', async (req, res) => {
+  try {
+    const { nombre, descripcion } = req.body;
+    const { id } = req.params;
+    await pool.query('UPDATE almacenes SET nombre=?, descripcion=? WHERE id=?', [nombre, descripcion, id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar almacén', error: error.message });
+  }
+});
+
+app.delete('/api/almacenes/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    await pool.query('DELETE FROM almacenes WHERE id=?', [id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar almacén', error: error.message });
+  }
+});
+
+// Listar productos con información de lotes
+app.get('/api/productos', authMiddleware, async (req, res) => {
+  try {
+    console.log('Iniciando consulta de productos...');
+    
+    // Consulta simplificada sin lotes
+    const [rows] = await pool.query(`
+      SELECT 
+        p.*,
+        a.nombre AS almacen_nombre
+      FROM productos p
+      LEFT JOIN almacenes a ON p.almacen_id = a.id
+      ORDER BY p.id DESC
+    `);
+    
+    console.log('Productos encontrados:', rows.length);
+    res.json(rows);
+    
+  } catch (error) {
+    console.error('Error en consulta de productos:', error);
+    res.status(500).json({ ok: false, message: 'Error al obtener productos', error: error.message });
+  }
+});
+
+// Obtener un producto
+app.get('/api/productos/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [rows] = await pool.query('SELECT * FROM productos WHERE id=?', [id]);
+    if (rows.length === 0) return res.status(404).json({ ok: false, message: 'Producto no encontrado' });
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener producto', error: error.message });
+  }
+});
+
+// Crear producto con sistema de lotes
+app.post('/api/productos', authMiddleware, upload.single('imagen'), async (req, res) => {
+  try {
+    const { almacen_id, nombre, descripcion, precio_unitario, precio_salida, stock, stock_inicial, unidad, categoria, fecha_vencimiento, codigo, proveedor, imagen_original } = req.body;
+    let imagen = req.file ? req.file.filename : null;
+    
+    // Si se especifica imagen_original y no se subió una nueva imagen, usar la original
+    if (!imagen && imagen_original) {
+      imagen = imagen_original;
+    }
+    
+    // Si se proporciona stock_inicial, usarlo; si no, usar el valor de stock
+    const stockInicialFinal = stock_inicial || stock;
+    
+    // Clasificar automáticamente el tipo de producto basado en la categoría
+    let tipo_producto = 'no_perecedero'; // Por defecto
+    const categorias_perecederas = ['alimentos', 'bebidas', 'farmacia'];
+    if (categorias_perecederas.includes(categoria.toLowerCase())) {
+      tipo_producto = 'perecedero';
+    }
+    
+    // Configurar días de alerta según la categoría
+    let dias_alerta_vencimiento = 10; // Por defecto
+    const alertas_por_categoria = {
+      'alimentos': 7,
+      'bebidas': 15,
+      'farmacia': 30
+    };
+    if (alertas_por_categoria[categoria.toLowerCase()]) {
+      dias_alerta_vencimiento = alertas_por_categoria[categoria.toLowerCase()];
+    }
+    
+    // SISTEMA SIMPLIFICADO: Solo insertar el producto, sin lotes ni movimientos complejos
+    const [result] = await pool.query(
+      'INSERT INTO productos (almacen_id, nombre, descripcion, precio_unitario, precio_salida, stock, stock_inicial, unidad, categoria, imagen, fecha_vencimiento, codigo, proveedor, tipo_producto, dias_alerta_vencimiento) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [almacen_id, nombre, descripcion, precio_unitario, precio_salida, stock, stockInicialFinal, unidad, categoria, imagen, fecha_vencimiento || null, codigo || null, proveedor || null, tipo_producto, dias_alerta_vencimiento]
+    );
+    
+    res.json({ 
+      ok: true, 
+      id: result.insertId, 
+      message: 'Producto registrado exitosamente. Puedes registrar el mismo producto con diferentes fechas de vencimiento.',
+      tipo_producto, 
+      dias_alerta_vencimiento 
+    });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al crear producto', error: error.message });
+  }
+});
+
+// Editar producto (sin vendible)
+app.put('/api/productos/:id', upload.single('imagen'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { almacen_id, nombre, descripcion, precio_unitario, precio_salida, stock, unidad, categoria, fecha_vencimiento, codigo, proveedor } = req.body;
+    let imagen = null;
+    if (req.file) {
+      imagen = req.file.filename;
+      // Eliminar imagen anterior si existe
+      const [rows] = await pool.query('SELECT imagen FROM productos WHERE id=?', [id]);
+      if (rows[0] && rows[0].imagen) {
+        const oldPath = path.join(__dirname, 'uploads', rows[0].imagen);
+        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+      }
+    }
+    
+    // IMPORTANTE: NO modificamos stock_inicial en las actualizaciones
+    // Solo se modifica cuando se crea el producto por primera vez
+    const fields = [almacen_id, nombre, descripcion, precio_unitario, precio_salida, stock, unidad, categoria, fecha_vencimiento || null, codigo || null, proveedor || null];
+    let query = 'UPDATE productos SET almacen_id=?, nombre=?, descripcion=?, precio_unitario=?, precio_salida=?, stock=?, unidad=?, categoria=?, fecha_vencimiento=?, codigo=?, proveedor=?';
+    if (imagen) {
+      query += ', imagen=?';
+      fields.push(imagen);
+    }
+    query += ' WHERE id=?';
+    fields.push(id);
+    await pool.query(query, fields);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar producto', error: error.message });
+  }
+});
+
+// Eliminar toda la lógica de compras_productos
+
+// Servir imágenes de productos
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Servidor backend escuchando en el puerto ${PORT}`);
+}); 
+
+// Endpoint para reporte completo de inventario y ventas
+// Endpoint mejorado para reporte de inversión, ventas y ganancias reales por producto
+app.get('/api/reportes/inversion-ganancia', async (req, res) => {
+  try {
+    const { tipo } = req.query; // tipo: 'vendibles', 'no_vendibles', 'todos'
+    let where = '';
+    if (tipo === 'vendibles') {
+      where = 'WHERE p.precio_salida > 0';
+    } else if (tipo === 'no_vendibles') {
+      where = 'WHERE p.precio_salida = 0 OR p.precio_salida IS NULL';
+    }
+    
+    console.log('Ejecutando consulta del reporte financiero con filtro:', tipo);
+    
+    const [rows] = await pool.query(`
+      SELECT
+        p.id,
+        p.nombre,
+        p.categoria,
+        p.stock_inicial,
+        p.stock,
+        (p.stock_inicial - p.stock) AS vendidos,
+        p.precio_unitario,
+        p.precio_salida,
+        p.fecha_registro,
+        p.imagen,
+        
+        -- Inversión total (precio_unitario * stock_inicial)
+        (p.precio_unitario * COALESCE(p.stock_inicial, 0)) AS inversion_total,
+        
+        -- Inversión en stock actual (precio_unitario * stock_actual)
+        (p.precio_unitario * p.stock) AS inversion_stock_actual,
+        
+        -- Inversión recuperada por ventas (precio_unitario * vendidos)
+        (p.precio_unitario * (COALESCE(p.stock_inicial, 0) - p.stock)) AS inversion_recuperada,
+        
+        -- Ingresos reales por ventas (suma de ventas reales)
+        COALESCE(ventas_reales.ingresos_reales, 0) AS ingresos_reales,
+        
+        -- Ganancia real = (Stock inicial * Precio venta) - Capital invertido
+        ((COALESCE(p.stock_inicial, 0) * COALESCE(p.precio_salida, 0)) - (p.precio_unitario * COALESCE(p.stock_inicial, 0))) AS ganancia_real,
+        
+        -- Potencial de recuperación del stock restante
+        (p.precio_salida * p.stock) AS potencial_stock_restante,
+        
+        -- Ganancia potencial total si se vende todo el stock restante
+        ((p.precio_salida - p.precio_unitario) * p.stock) AS ganancia_potencial_stock_restante,
+        
+        -- Estado financiero basado en la nueva fórmula de ganancia
+        CASE 
+          WHEN ((COALESCE(p.stock_inicial, 0) * COALESCE(p.precio_salida, 0)) - (p.precio_unitario * COALESCE(p.stock_inicial, 0))) > 0 THEN 'GANANDO'
+          WHEN ((COALESCE(p.stock_inicial, 0) * COALESCE(p.precio_salida, 0)) - (p.precio_unitario * COALESCE(p.stock_inicial, 0))) = 0 THEN 'EN_PUNTO_EQUILIBRIO'
+          ELSE 'PERDIENDO'
+        END AS estado_financiero
+        
+      FROM productos p
+      LEFT JOIN (
+        SELECT 
+          producto_id,
+          SUM(precio_venta * cantidad) AS ingresos_reales
+        FROM ventas 
+        GROUP BY producto_id
+      ) ventas_reales ON p.id = ventas_reales.producto_id
+      ${where}
+      ORDER BY ganancia_real DESC, p.nombre
+    `);
+    
+    console.log('Productos encontrados:', rows.length);
+    console.log('Primer producto:', rows[0]);
+    
+    // Calcular totales generales
+    const totales = rows.reduce((acc, r) => {
+      acc.inversion_total += Number(r.inversion_total) || 0;
+      acc.inversion_stock_actual += Number(r.inversion_stock_actual) || 0;
+      acc.inversion_recuperada += Number(r.inversion_recuperada) || 0;
+      acc.ingresos_reales += Number(r.ingresos_reales) || 0;
+      acc.ganancia_real += Number(r.ganancia_real) || 0;
+      acc.potencial_stock_restante += Number(r.potencial_stock_restante) || 0;
+      acc.ganancia_potencial_stock_restante += Number(r.ganancia_potencial_stock_restante) || 0;
+      
+      // Contadores por estado
+      if (r.estado_financiero === 'GANANDO') acc.productos_ganando++;
+      else if (r.estado_financiero === 'PERDIENDO') acc.productos_perdiendo++;
+      else acc.productos_equilibrio++;
+      
+      return acc;
+    }, { 
+      inversion_total: 0, 
+      inversion_stock_actual: 0,
+      inversion_recuperada: 0,
+      ingresos_reales: 0, 
+      ganancia_real: 0,
+      potencial_stock_restante: 0,
+      ganancia_potencial_stock_restante: 0,
+      productos_ganando: 0,
+      productos_perdiendo: 0,
+      productos_equilibrio: 0
+    });
+    
+    // Calcular porcentaje de recuperación de inversión
+    totales.porcentaje_recuperacion = totales.inversion_total > 0 
+      ? ((totales.ingresos_reales / totales.inversion_total) * 100).toFixed(2)
+      : 0;
+    
+    console.log('Totales calculados:', totales);
+    
+    res.json({ success: true, productos: rows, totales });
+  } catch (error) {
+    console.error('Error en reporte financiero:', error);
+    res.status(500).json({ ok: false, message: 'Error al obtener reporte', error: error.message });
+  }
+}); 
+
+// Registrar una venta
+app.post('/api/ventas', authMiddleware, async (req, res) => {
+  try {
+    const { producto_id, almacen_id, cantidad, precio_venta, forma_pago, estudiante_id, observaciones, transaccion_id } = req.body;
+    const usuario_id = req.user.id;
+    if (!producto_id || !almacen_id || !cantidad || cantidad <= 0 || !forma_pago) {
+      return res.status(400).json({ ok: false, message: 'Datos incompletos o inválidos' });
+    }
+    // Verificar stock
+    const [prodRows] = await pool.query('SELECT stock, precio_salida FROM productos WHERE id = ? AND almacen_id = ?', [producto_id, almacen_id]);
+    if (prodRows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Producto no encontrado en el almacén' });
+    }
+    const stockActual = prodRows[0].stock;
+    const precioVentaFinal = precio_venta || prodRows[0].precio_salida;
+    if (cantidad > stockActual) {
+      return res.status(400).json({ ok: false, message: 'Stock insuficiente' });
+    }
+    // Descontar stock
+    await pool.query('UPDATE productos SET stock = stock - ? WHERE id = ?', [cantidad, producto_id]);
+    // Registrar venta con fecha y hora actual
+    const fechaHoraActual = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    await pool.query('INSERT INTO ventas (usuario_id, producto_id, almacen_id, cantidad, precio_venta, forma_pago, estudiante_id, observaciones, transaccion_id, fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [usuario_id, producto_id, almacen_id, cantidad, precioVentaFinal, forma_pago, estudiante_id || null, observaciones || null, transaccion_id || null, fechaHoraActual]);
+    
+    // --- Registro automático en ingresos por venta de productos ---
+    const totalVenta = precioVentaFinal * cantidad;
+    const [productoInfo] = await pool.query('SELECT nombre FROM productos WHERE id = ?', [producto_id]);
+    const nombreProducto = productoInfo[0]?.nombre || 'Producto desconocido';
+    
+    await pool.query(
+      `INSERT INTO ingresos (monto, fecha, rubro, detalle, estudiante_id, forma_pago, usuario_registro, observaciones)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        totalVenta, 
+        fechaHoraActual.split(' ')[0], // Solo la fecha sin hora
+        'ventas_productos', 
+        `Venta de ${cantidad} ${nombreProducto} a Bs ${precioVentaFinal} c/u`, 
+        estudiante_id || null, 
+        forma_pago, 
+        usuario_id, 
+        observaciones || null
+      ]
+    );
+    // --- Fin registro automático ---
+    
+    res.json({ ok: true, message: 'Venta registrada correctamente' });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al registrar venta', error: error.message });
+  }
+});
+
+
+
+// Obtener reporte de ventas
+app.get('/api/ventas', authMiddleware, async (req, res) => {
+  try {
+    const { usuario_id, almacen_id, producto_id, cliente, fecha_inicio, fecha_fin, forma_pago, estudiante_filtro, estudiante_id, page = 1, limit = 15 } = req.query;
+    let query = `SELECT v.*, u.nombre_completo as usuario_nombre, p.nombre as producto_nombre, p.imagen as imagen, a.nombre as almacen_nombre,
+                 CONCAT(e.nombre, ' ', e.apellido_paterno, ' ', e.apellido_materno) as estudiante_nombre, e.ci_estudiante, i.codigo_estudiante,
+                 (v.precio_venta * v.cantidad) as subtotal
+                 FROM ventas v
+                 LEFT JOIN usuarios u ON v.usuario_id = u.id
+                 LEFT JOIN productos p ON v.producto_id = p.id
+                 LEFT JOIN almacenes a ON v.almacen_id = a.id
+                 LEFT JOIN estudiantes e ON v.estudiante_id = e.id
+                 LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+                 WHERE 1=1`;
+    const params = [];
+    
+    if (usuario_id) {
+      query += ' AND v.usuario_id = ?';
+      params.push(usuario_id);
+    }
+    if (almacen_id) {
+      query += ' AND v.almacen_id = ?';
+      params.push(almacen_id);
+    }
+    if (producto_id) {
+      query += ' AND v.producto_id = ?';
+      params.push(producto_id);
+    }
+    if (cliente) {
+      query += ' AND CONCAT(e.nombre, " ", e.apellido_paterno, " ", e.apellido_materno) LIKE ?';
+      params.push(`%${cliente}%`);
+    }
+    if (fecha_inicio && fecha_fin) {
+      // Modificar para que solo considere la fecha sin la hora
+      query += ' AND DATE(v.fecha) BETWEEN DATE(?) AND DATE(?)';
+      params.push(fecha_inicio, fecha_fin);
+    }
+    if (forma_pago && forma_pago !== 'todos') {
+      query += ' AND v.forma_pago = ?';
+      params.push(forma_pago);
+    }
+    if (estudiante_id) {
+      query += ' AND v.estudiante_id = ?';
+      params.push(estudiante_id);
+    } else if (estudiante_filtro) {
+      if (estudiante_filtro === 'sin_asignar') {
+        query += ' AND v.estudiante_id IS NULL';
+      } else if (estudiante_filtro === 'con_asignacion') {
+        query += ' AND v.estudiante_id IS NOT NULL';
+      }
+    }
+    
+    // Ordenar por fecha descendente (más recientes primero)
+    query += ' ORDER BY v.fecha DESC, v.id DESC';
+    
+    const [rows] = await pool.query(query, params);
+    
+    // Agrupar ventas por transacción
+    const ventasAgrupadas = [];
+    const transacciones = {};
+    
+    rows.forEach(venta => {
+      const transaccionKey = venta.transaccion_id || `single_${venta.id}`;
+      
+      if (!transacciones[transaccionKey]) {
+        transacciones[transaccionKey] = {
+          id: venta.transaccion_id || `single_${venta.id}`,
+          fecha: venta.fecha,
+          usuario_id: venta.usuario_id,
+          usuario_nombre: venta.usuario_nombre,
+          forma_pago: venta.forma_pago,
+          estudiante_id: venta.estudiante_id,
+          estudiante_nombre: venta.estudiante_nombre,
+          ci_estudiante: venta.ci_estudiante,
+          codigo_estudiante: venta.codigo_estudiante,
+          observaciones: venta.observaciones,
+          productos: [],
+          total: 0
+        };
+        ventasAgrupadas.push(transacciones[transaccionKey]);
+      }
+      
+      transacciones[transaccionKey].productos.push({
+        id: venta.id,
+        producto_id: venta.producto_id,
+        producto_nombre: venta.producto_nombre,
+        imagen: venta.imagen,
+        almacen_id: venta.almacen_id,
+        almacen_nombre: venta.almacen_nombre,
+        cantidad: venta.cantidad,
+        precio_venta: venta.precio_venta,
+        subtotal: venta.subtotal
+      });
+      
+      transacciones[transaccionKey].total += parseFloat(venta.subtotal);
+    });
+    
+    // Ordenar las transacciones agrupadas por fecha descendente
+    ventasAgrupadas.sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
+    
+    // Implementar paginación
+    const pageNum = parseInt(page);
+    const limitNum = parseInt(limit);
+    const startIndex = (pageNum - 1) * limitNum;
+    const endIndex = startIndex + limitNum;
+    
+    const paginatedVentas = ventasAgrupadas.slice(startIndex, endIndex);
+    const totalPages = Math.ceil(ventasAgrupadas.length / limitNum);
+    
+    res.json({ 
+      ok: true, 
+      ventas: rows, 
+      ventasAgrupadas: paginatedVentas,
+      pagination: {
+        currentPage: pageNum,
+        totalPages: totalPages,
+        totalRecords: ventasAgrupadas.length,
+        hasNextPage: pageNum < totalPages,
+        hasPrevPage: pageNum > 1
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener ventas', error: error.message });
+  }
+});
+
+// Endpoint para reporte completo de stock
+app.get('/api/reportes/stock-completo', authMiddleware, async (req, res) => {
+  try {
+    const { almacen_id } = req.query;
+    
+    let query = `
+      SELECT 
+        p.id,
+        p.nombre,
+        p.descripcion,
+        p.categoria,
+        p.tipo_producto,
+        p.stock,
+        p.stock_inicial,
+        p.precio_unitario,
+        p.precio_salida,
+        p.unidad,
+        p.fecha_vencimiento,
+        p.fecha_registro,
+        p.codigo,
+        p.proveedor,
+        a.nombre as almacen_nombre,
+        CASE 
+          WHEN p.fecha_vencimiento IS NOT NULL AND p.fecha_vencimiento < CURDATE() THEN 'Vencido'
+          WHEN p.fecha_vencimiento IS NOT NULL AND DATEDIFF(p.fecha_vencimiento, CURDATE()) <= 7 THEN 'Por vencer'
+          WHEN p.fecha_vencimiento IS NOT NULL THEN 'Vigente'
+          ELSE 'No perecedero'
+        END as estado_vencimiento,
+        CASE 
+          WHEN p.fecha_vencimiento IS NOT NULL THEN DATEDIFF(p.fecha_vencimiento, CURDATE())
+          ELSE NULL
+        END as dias_hasta_vencimiento,
+        (p.precio_unitario * p.stock) as valor_stock_actual,
+        (p.precio_salida * p.stock) as valor_potencial_venta
+      FROM productos p
+      LEFT JOIN almacenes a ON p.almacen_id = a.id
+      WHERE 1=1
+    `;
+    
+    const params = [];
+    
+    if (almacen_id) {
+      query += ' AND p.almacen_id = ?';
+      params.push(almacen_id);
+    }
+    
+    query += ' ORDER BY a.nombre, p.categoria, p.nombre';
+    
+    const [productos] = await pool.query(query, params);
+    
+    // Calcular totales
+    const totales = productos.reduce((acc, producto) => {
+      acc.total_productos++;
+      acc.stock_total += producto.stock;
+      acc.valor_inversion_total += producto.valor_stock_actual;
+      acc.valor_potencial_total += producto.valor_potencial_venta;
+      
+      if (producto.estado_vencimiento === 'Vencido') {
+        acc.productos_vencidos++;
+        acc.valor_productos_vencidos += producto.valor_stock_actual;
+      } else if (producto.estado_vencimiento === 'Por vencer') {
+        acc.productos_por_vencer++;
+        acc.valor_productos_por_vencer += producto.valor_stock_actual;
+      }
+      
+      if (producto.stock === 0) {
+        acc.productos_sin_stock++;
+      } else if (producto.stock <= 5) {
+        acc.productos_stock_bajo++;
+      }
+      
+      return acc;
+    }, {
+      total_productos: 0,
+      stock_total: 0,
+      valor_inversion_total: 0,
+      valor_potencial_total: 0,
+      productos_vencidos: 0,
+      productos_por_vencer: 0,
+      productos_sin_stock: 0,
+      productos_stock_bajo: 0,
+      valor_productos_vencidos: 0,
+      valor_productos_por_vencer: 0
+    });
+    
+    // Calcular ganancia potencial
+    totales.ganancia_potencial = totales.valor_potencial_total - totales.valor_inversion_total;
+    totales.margen_ganancia = totales.valor_inversion_total > 0 
+      ? ((totales.ganancia_potencial / totales.valor_inversion_total) * 100).toFixed(2)
+      : 0;
+    
+    res.json({ 
+      ok: true, 
+      productos,
+      totales,
+      fecha_reporte: new Date().toISOString().split('T')[0]
+    });
+  } catch (error) {
+    console.error('Error en reporte de stock:', error);
+    res.status(500).json({ ok: false, message: 'Error al generar reporte de stock', error: error.message });
+  }
+});
+
+// Endpoints para Estudiantes e Inscripciones
+
+// Listar todos los estudiantes con sus inscripciones (con JOIN para mostrar nombres de nivel, curso y bloque)
+app.get('/api/estudiantes', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+             e.ci_estudiante, e.fecha_nacimiento, e.lugar_nacimiento, e.genero, e.direccion,
+             e.nombre_padre, e.apellido_padre, e.ci_padre, e.profesion_padre, e.lugar_trabajo_padre,
+             e.telefono_domicilio_padre, e.telefono_oficina_padre, e.telefono_celular_padre,
+             e.nombre_madre, e.apellido_madre, e.ci_madre, e.profesion_madre, e.lugar_trabajo_madre,
+             e.telefono_domicilio_madre, e.telefono_oficina_madre, e.telefono_celular_madre,
+             e.autorizado1_nombre, e.autorizado1_telefono, e.autorizado2_nombre, e.autorizado2_telefono,
+             e.evaluacion_psicologica, e.seguro_medico, e.alergias, e.vacunas,
+             e.fecha_creacion, e.fecha_actualizacion, e.estado,
+             i.id as inscripcion_id, i.codigo_estudiante, i.nivel_id, n.nombre AS nivel_nombre, 
+             i.curso_id, c.nombre AS curso_nombre, i.bloque_id, b.descripcion AS bloque_nombre, 
+             i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion
+      FROM estudiantes e
+      LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      WHERE e.estado = 'activo'
+      ORDER BY e.fecha_creacion DESC
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener estudiantes', error: error.message });
+  }
+});
+
+// Obtener un estudiante por ID (con JOIN)
+app.get('/api/estudiantes/:id', async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT e.*, i.id as inscripcion_id, i.codigo_estudiante, i.nivel_id, n.nombre AS nivel_nombre, 
+             i.curso_id, c.nombre AS curso_nombre, i.bloque_id, b.descripcion AS bloque_nombre, 
+             i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion
+      FROM estudiantes e
+      LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      WHERE e.id = ? AND e.estado = 'activo'
+    `, [req.params.id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+    }
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener estudiante', error: error.message });
+  }
+});
+
+// Buscar estudiante por CI de padre o madre
+app.get('/api/estudiantes/buscar-por-ci/:ci', async (req, res) => {
+  try {
+    const ci = req.params.ci;
+    const [rows] = await pool.query(`
+      SELECT e.*, i.id as inscripcion_id, i.codigo_estudiante, i.nivel_id, n.nombre AS nivel_nombre, 
+             i.curso_id, c.nombre AS curso_nombre, i.bloque_id, b.descripcion AS bloque_nombre, 
+             i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion
+      FROM estudiantes e
+      LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      WHERE (e.ci_padre = ? OR e.ci_madre = ?) AND e.estado = 'activo'
+      LIMIT 1
+    `, [ci, ci]);
+    if (rows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+    }
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al buscar estudiante', error: error.message });
+  }
+});
+
+// Buscar estudiante por nombre y apellidos
+app.get('/api/estudiantes/buscar-por-nombre', async (req, res) => {
+  try {
+    const { nombre, apellido_paterno, apellido_materno } = req.query;
+    if (!nombre || !apellido_paterno) {
+      return res.status(400).json({ ok: false, message: 'Debe proporcionar nombre y apellido paterno' });
+    }
+    let query = `
+      SELECT e.*, i.id as inscripcion_id, i.codigo_estudiante, i.nivel_id, n.nombre AS nivel_nombre, 
+             i.curso_id, c.nombre AS curso_nombre, i.bloque_id, b.descripcion AS bloque_nombre, 
+             i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion
+      FROM estudiantes e
+      LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      WHERE e.nombre LIKE ? AND e.apellido_paterno LIKE ?
+    `;
+    let params = [`%${nombre}%`, `%${apellido_paterno}%`];
+    if (apellido_materno) {
+      query += ' AND e.apellido_materno LIKE ?';
+      params.push(`%${apellido_materno}%`);
+    }
+    query += ' AND e.estado = "activo" LIMIT 1';
+    const [rows] = await pool.query(query, params);
+    if (rows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+    }
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al buscar estudiante', error: error.message });
+  }
+});
+
+// Buscar estudiante por CI del estudiante
+app.get('/api/estudiantes/buscar-por-ci-estudiante/:ci', async (req, res) => {
+  try {
+    const ci = req.params.ci.trim();
+    const [rows] = await pool.query(`
+      SELECT e.*, i.id as inscripcion_id, i.codigo_estudiante, i.nivel_id, n.nombre AS nivel_nombre, 
+             i.curso_id, c.nombre AS curso_nombre, i.bloque_id, b.descripcion AS bloque_nombre, 
+             i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion
+      FROM estudiantes e
+      LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      WHERE TRIM(LEADING '0' FROM REPLACE(e.ci_estudiante, ' ', '')) = TRIM(LEADING '0' FROM REPLACE(?, ' ', ''))
+        AND e.estado = 'activo'
+      LIMIT 1
+    `, [ci]);
+    if (rows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+    }
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al buscar estudiante', error: error.message });
+  }
+});
+
+// Crear nuevo estudiante con inscripción
+app.post('/api/estudiantes', authMiddleware, async (req, res) => {
+  try {
+    console.log('Datos recibidos para inscripción:', req.body);
+    
+    const {
+      nombre, apellido_paterno, apellido_materno, ci_estudiante, 
+      fecha_nacimiento, lugar_nacimiento, genero, direccion, codigo_estudiante,
+      nivel_id, curso_id, bloque_id, turno, fecha_inscripcion,
+      nombre_padre, apellido_padre, ci_padre, profesion_padre, lugar_trabajo_padre,
+      telefono_domicilio_padre, telefono_oficina_padre, telefono_celular_padre,
+      nombre_madre, apellido_madre, ci_madre, profesion_madre, lugar_trabajo_madre,
+      telefono_domicilio_madre, telefono_oficina_madre, telefono_celular_madre,
+      autorizado1_nombre, autorizado1_telefono, autorizado2_nombre, autorizado2_telefono,
+      evaluacion_psicologica, seguro_medico, alergias, vacunas, id_beca
+    } = req.body;
+
+    // Validaciones básicas
+    if (!nombre || !ci_estudiante) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'Los campos nombre y CI del estudiante son obligatorios' 
+      });
+    }
+
+    // Verificar si ya existe un estudiante con el mismo CI
+    const [existingStudent] = await pool.query(
+      'SELECT id FROM estudiantes WHERE ci_estudiante = ? AND estado = "activo"',
+      [ci_estudiante]
+    );
+
+    if (existingStudent.length > 0) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'Ya existe un estudiante registrado con este CI' 
+      });
+    }
+
+    // Iniciar transacción
+    await pool.query('START TRANSACTION');
+
+    try {
+      // Insertar estudiante
+      const [estudianteResult] = await pool.query(
+        `INSERT INTO estudiantes (
+          nombre, apellido_paterno, apellido_materno, ci_estudiante,
+          fecha_nacimiento, lugar_nacimiento, genero, direccion,
+          nombre_padre, apellido_padre, ci_padre, profesion_padre, lugar_trabajo_padre,
+          telefono_domicilio_padre, telefono_oficina_padre, telefono_celular_padre,
+          nombre_madre, apellido_madre, ci_madre, profesion_madre, lugar_trabajo_madre,
+          telefono_domicilio_madre, telefono_oficina_madre, telefono_celular_madre,
+          autorizado1_nombre, autorizado1_telefono, autorizado2_nombre, autorizado2_telefono,
+          evaluacion_psicologica, seguro_medico, alergias, vacunas
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          nombre, apellido_paterno, apellido_materno, ci_estudiante,
+          fecha_nacimiento, lugar_nacimiento, genero, direccion,
+          nombre_padre, apellido_padre, ci_padre, profesion_padre, lugar_trabajo_padre,
+          telefono_domicilio_padre, telefono_oficina_padre, telefono_celular_padre,
+          nombre_madre, apellido_madre, ci_madre, profesion_madre, lugar_trabajo_madre,
+          telefono_domicilio_madre, telefono_oficina_madre, telefono_celular_madre,
+          autorizado1_nombre, autorizado1_telefono, autorizado2_nombre, autorizado2_telefono,
+          evaluacion_psicologica, seguro_medico, alergias, vacunas
+        ]
+      );
+
+      const estudianteId = estudianteResult.insertId;
+
+      // Insertar inscripción
+      const [inscripcionResult] = await pool.query(
+        `INSERT INTO inscripciones (
+          estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+          turno, fecha_inscripcion, id_beca
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          estudianteId, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+          turno, fecha_inscripcion, id_beca
+        ]
+      );
+
+      await pool.query('COMMIT');
+
+      console.log('Estudiante e inscripción creados exitosamente con ID:', estudianteId);
+      res.json({ ok: true, id: estudianteId, message: 'Estudiante e inscripción creados exitosamente' });
+    } catch (error) {
+      await pool.query('ROLLBACK');
+      throw error;
+    }
+  } catch (error) {
+    console.error('Error al crear estudiante e inscripción:', error);
+    
+    // Manejo específico de errores de MySQL
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'Ya existe un registro con estos datos' 
+      });
+    }
+    
+    if (error.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'Error: Nivel, curso o bloque seleccionado no existe' 
+      });
+    }
+
+    res.status(500).json({ 
+      ok: false, 
+      message: 'Error interno del servidor al crear estudiante e inscripción', 
+      error: error.message 
+    });
+  }
+});
+
+// Actualizar estudiante e inscripción
+app.put('/api/estudiantes/:id', async (req, res) => {
+  try {
+    const {
+      nombre, apellido_paterno, apellido_materno, ci_estudiante, 
+      fecha_nacimiento, lugar_nacimiento, genero, direccion, codigo_estudiante,
+      nivel_id, curso_id, bloque_id, turno, fecha_inscripcion,
+      nombre_padre, apellido_padre, ci_padre, profesion_padre, lugar_trabajo_padre,
+      telefono_domicilio_padre, telefono_oficina_padre, telefono_celular_padre,
+      nombre_madre, apellido_madre, ci_madre, profesion_madre, lugar_trabajo_madre,
+      telefono_domicilio_madre, telefono_oficina_madre, telefono_celular_madre,
+      autorizado1_nombre, autorizado1_telefono, autorizado2_nombre, autorizado2_telefono,
+      evaluacion_psicologica, seguro_medico, alergias, vacunas, id_beca
+    } = req.body;
+
+    const estudianteId = req.params.id;
+
+    // Iniciar transacción
+    await pool.query('START TRANSACTION');
+
+    try {
+      // Actualizar estudiante
+      await pool.query(
+        `UPDATE estudiantes SET
+          nombre=?, apellido_paterno=?, apellido_materno=?, ci_estudiante=?, 
+          fecha_nacimiento=?, lugar_nacimiento=?, genero=?, direccion=?,
+          nombre_padre=?, apellido_padre=?, ci_padre=?, profesion_padre=?, lugar_trabajo_padre=?,
+          telefono_domicilio_padre=?, telefono_oficina_padre=?, telefono_celular_padre=?,
+          nombre_madre=?, apellido_madre=?, ci_madre=?, profesion_madre=?, lugar_trabajo_madre=?,
+          telefono_domicilio_madre=?, telefono_oficina_madre=?, telefono_celular_madre=?,
+          autorizado1_nombre=?, autorizado1_telefono=?, autorizado2_nombre=?, autorizado2_telefono=?,
+          evaluacion_psicologica=?, seguro_medico=?, alergias=?, vacunas=?
+        WHERE id=?`,
+        [
+          nombre, apellido_paterno, apellido_materno, ci_estudiante,
+          fecha_nacimiento, lugar_nacimiento, genero, direccion,
+          nombre_padre, apellido_padre, ci_padre, profesion_padre, lugar_trabajo_padre,
+          telefono_domicilio_padre, telefono_oficina_padre, telefono_celular_padre,
+          nombre_madre, apellido_madre, ci_madre, profesion_madre, lugar_trabajo_madre,
+          telefono_domicilio_madre, telefono_oficina_madre, telefono_celular_madre,
+          autorizado1_nombre, autorizado1_telefono, autorizado2_nombre, autorizado2_telefono,
+          evaluacion_psicologica, seguro_medico, alergias, vacunas, estudianteId
+        ]
+      );
+
+      // Verificar si existe inscripción
+      const [inscripcionExistente] = await pool.query(
+        'SELECT id FROM inscripciones WHERE estudiante_id = ?',
+        [estudianteId]
+      );
+
+      if (inscripcionExistente.length > 0) {
+        // Actualizar inscripción existente
+        await pool.query(
+          `UPDATE inscripciones SET
+            codigo_estudiante=?, nivel_id=?, curso_id=?, bloque_id=?, 
+            turno=?, fecha_inscripcion=?, id_beca=?
+          WHERE estudiante_id=?`,
+          [
+            codigo_estudiante, nivel_id, curso_id, bloque_id, 
+            turno, fecha_inscripcion, id_beca, estudianteId
+          ]
+        );
+      } else {
+        // Crear nueva inscripción
+        await pool.query(
+          `INSERT INTO inscripciones (
+            estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+            turno, fecha_inscripcion, id_beca
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            estudianteId, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+            turno, fecha_inscripcion, id_beca
+          ]
+        );
+      }
+
+      await pool.query('COMMIT');
+      res.json({ ok: true, message: 'Estudiante e inscripción actualizados exitosamente' });
+    } catch (error) {
+      await pool.query('ROLLBACK');
+      throw error;
+    }
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al actualizar estudiante e inscripción', error: error.message });
+  }
+});
+
+// Eliminar estudiante (cambiar estado a inactivo)
+app.delete('/api/estudiantes/:id', async (req, res) => {
+  try {
+    await pool.query('UPDATE estudiantes SET estado = "inactivo" WHERE id = ?', [req.params.id]);
+    res.json({ ok: true, message: 'Estudiante eliminado exitosamente' });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al eliminar estudiante', error: error.message });
+  }
+});
+
+// Endpoint para obtener lista de estudiantes activos (para selects)
+app.get('/api/estudiantes-lista', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT DISTINCT
+        e.id, 
+        e.nombre, 
+        e.apellido_paterno, 
+        e.apellido_materno, 
+        e.ci_estudiante,
+        i.codigo_estudiante,
+        i.nivel_id,
+        n.nombre AS nivel_nombre,
+        i.curso_id,
+        c.nombre AS curso_nombre,
+        i.estado as estado_inscripcion
+      FROM estudiantes e
+      LEFT JOIN inscripciones i ON e.id = i.estudiante_id AND i.estado = 'activo'
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      WHERE e.estado = 'activo'
+      ORDER BY e.nombre, e.apellido_paterno
+    `);
+    res.json({ ok: true, estudiantes: rows });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener estudiantes', error: error.message });
+  }
+});
+
+// Endpoint para cantidad de estudiantes inscritos
+app.get('/api/dashboard/estudiantes-count', async (req, res) => {
+  try {
+    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM estudiantes WHERE estado = 'activo'");
+    res.json({ count: rows[0].count });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener cantidad de estudiantes', error: error.message });
+  }
+});
+
+// Endpoint para crear nueva inscripción (preinscripción)
+app.post('/api/inscripciones', authMiddleware, async (req, res) => {
+  try {
+    const {
+      estudiante_id,
+      nivel_id,
+      curso_id,
+      bloque_id,
+      turno,
+      fecha_inscripcion,
+      id_beca,
+      estado = 'activo'
+    } = req.body;
+
+    // Validar campos requeridos
+    if (!estudiante_id || !nivel_id || !curso_id || !bloque_id) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'Faltan campos requeridos: estudiante_id, nivel_id, curso_id, bloque_id' 
+      });
+    }
+
+    // Verificar que el estudiante existe y está activo
+    const [estudiante] = await pool.query(
+      'SELECT id, nombre, apellido_paterno, apellido_materno FROM estudiantes WHERE id = ? AND estado = "activo"',
+      [estudiante_id]
+    );
+
+    if (estudiante.length === 0) {
+      return res.status(404).json({ 
+        ok: false, 
+        message: 'Estudiante no encontrado o inactivo' 
+      });
+    }
+
+    // Verificar si ya existe una inscripción activa para este estudiante en el mismo curso y nivel
+    const [inscripcionExistente] = await pool.query(
+      'SELECT id FROM inscripciones WHERE estudiante_id = ? AND nivel_id = ? AND curso_id = ? AND estado = "activo"',
+      [estudiante_id, nivel_id, curso_id]
+    );
+
+    if (inscripcionExistente.length > 0) {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'El estudiante ya está inscrito en este curso y nivel' 
+      });
+    }
+
+    // Generar código de estudiante si no se proporciona
+    let codigo_estudiante = null;
+    if (!codigo_estudiante) {
+      // Obtener el último código para generar uno nuevo
+      const [ultimoCodigo] = await pool.query(
+        'SELECT codigo_estudiante FROM inscripciones WHERE codigo_estudiante IS NOT NULL ORDER BY id DESC LIMIT 1'
+      );
+      
+      if (ultimoCodigo.length > 0 && ultimoCodigo[0].codigo_estudiante) {
+        // Extraer el número del último código (formato: C2023-XXX)
+        const match = ultimoCodigo[0].codigo_estudiante.match(/C(\d{4})-(\d+)/);
+        if (match) {
+          const year = new Date().getFullYear();
+          const lastNumber = parseInt(match[2]);
+          codigo_estudiante = `C${year}-${String(lastNumber + 1).padStart(3, '0')}`;
+        } else {
+          codigo_estudiante = `C${new Date().getFullYear()}-001`;
+        }
+      } else {
+        codigo_estudiante = `C${new Date().getFullYear()}-001`;
+      }
+    }
+
+    // Insertar nueva inscripción
+    const [result] = await pool.query(
+      `INSERT INTO inscripciones (
+        estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+        turno, fecha_inscripcion, id_beca, estado
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+        turno, fecha_inscripcion, id_beca, estado
+      ]
+    );
+
+
+
+    // Obtener los datos completos de la inscripción creada
+    const [inscripcionCreada] = await pool.query(`
+      SELECT i.*, e.nombre, e.apellido_paterno, e.apellido_materno,
+             n.nombre as nivel_nombre, c.nombre as curso_nombre, 
+             b.descripcion as bloque_nombre, bc.descripcion as beca_descripcion
+      FROM inscripciones i
+      JOIN estudiantes e ON i.estudiante_id = e.id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      LEFT JOIN becas bc ON i.id_beca = bc.id
+      WHERE i.id = ?
+    `, [result.insertId]);
+
+    res.json({ 
+      ok: true, 
+      message: 'Inscripción registrada exitosamente',
+      inscripcion: inscripcionCreada[0]
+    });
+
+  } catch (error) {
+    console.error('Error en POST /api/inscripciones:', error);
+    res.status(500).json({ 
+      ok: false, 
+      message: 'Error al registrar la inscripción', 
+      error: error.message 
+    });
+  }
+});
+
+// Obtener reporte de ventas
+app.get('/api/ventas', authMiddleware, async (req, res) => {
+  try {
+    const { usuario_id, almacen_id, fecha_inicio, fecha_fin, forma_pago, estudiante_filtro, estudiante_id, page = 1, limit = 15 } = req.query;
+    let query = `SELECT v.*, u.nombre_completo as usuario_nombre, p.nombre as producto_nombre, p.imagen as imagen, a.nombre as almacen_nombre,
+                 e.nombre as estudiante_nombre, e.ci_estudiante, i.codigo_estudiante,
+                 (v.precio_venta * v.cantidad) as subtotal
+                 FROM ventas v
+                 LEFT JOIN usuarios u ON v.usuario_id = u.id
+                 LEFT JOIN productos p ON v.producto_id = p.id
+                 LEFT JOIN almacenes a ON v.almacen_id = a.id
+                 LEFT JOIN estudiantes e ON v.estudiante_id = e.id
+                 LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+                 WHERE 1=1`;
+    const params = [];
+    
+    if (usuario_id) {
+      query += ' AND v.usuario_id = ?';
+      params.push(usuario_id);
+    }
+    
+    if (almacen_id) {
+      query += ' AND v.almacen_id = ?';
+      params.push(almacen_id);
+    }
+    
+    if (fecha_inicio && fecha_fin) {
+      query += ' AND DATE(v.fecha) BETWEEN ? AND ?';
+      params.push(fecha_inicio, fecha_fin);
+    }
+    
+    if (forma_pago) {
+      query += ' AND v.forma_pago = ?';
+      params.push(forma_pago);
+    }
+    
+    if (estudiante_id) {
+      query += ' AND v.estudiante_id = ?';
+      params.push(estudiante_id);
+    }
+    
+    if (estudiante_filtro) {
+      query += ' AND (e.nombre LIKE ? OR e.apellido_paterno LIKE ? OR e.ci_estudiante LIKE ?)';
+      const filtro = `%${estudiante_filtro}%`;
+      params.push(filtro, filtro, filtro);
+    }
+    
+    // Contar total de registros
+    const countQuery = query.replace(/SELECT.*FROM/, 'SELECT COUNT(*) as total FROM');
+    const [countResult] = await pool.query(countQuery, params);
+    const total = countResult[0].total;
+    
+    // Aplicar paginación
+    const offset = (page - 1) * limit;
+    query += ' ORDER BY v.fecha DESC LIMIT ? OFFSET ?';
+    params.push(parseInt(limit), offset);
+    
+    const [rows] = await pool.query(query, params);
+    
+    // Formatear datos
+    const ventas = rows.map(v => ({
+      ...v,
+      estudiante_nombre: v.estudiante_nombre ? `${v.estudiante_nombre} ${v.apellido_paterno || ''} ${v.apellido_materno || ''}`.trim() : 'Sin asignar',
+      fecha_formateada: new Date(v.fecha).toLocaleDateString('es-ES'),
+      hora_formateada: new Date(v.fecha).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+    }));
+    
+    res.json({
+      ventas,
+      total,
+      page: parseInt(page),
+      limit: parseInt(limit),
+      totalPages: Math.ceil(total / limit)
+    });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener ventas', error: error.message });
+  }
+});
+
