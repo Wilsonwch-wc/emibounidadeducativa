@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import '@fortawesome/fontawesome-free/css/all.min.css'; // Importar FontAwesome
 import '../styles/Reportes.css';
+import AuthService from '../services/authService';
 
 const mesesPagos = [
   'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -21,7 +23,15 @@ function Reportes() {
   const [filtro, setFiltro] = useState('todos');
   const [busqueda, setBusqueda] = useState("");
 
+  // Estados para el menú hamburguesa
+  const [menuHamburguesaVisible, setMenuHamburguesaVisible] = useState(false);
+  const [userInfo, setUserInfo] = useState(null);
+
   useEffect(() => {
+    // Obtener información del usuario para el menú hamburguesa
+    const user = AuthService.getUser();
+    setUserInfo(user);
+    
     async function fetchData() {
       setLoading(true);
       try {
@@ -77,7 +87,32 @@ function Reportes() {
     let totalFalta = 0;
     const estadoMeses = mesesFiltrados.map(mes => {
       if (!comp) return { mes, estado: 'Sin compromiso', falta: 0 };
-      const montoEsperado = Math.round((comp.total_cuotas / 10) * 100) / 100;
+      
+      // Calcular el monto esperado correctamente considerando becas por mes
+      let montoEsperado = 0;
+      if (comp.costo_mensual_original) {
+        // Usar el costo mensual original de la inscripción (corregido: sin dividir por 10)
+        const montoBaseSinDescuento = comp.costo_mensual_original;
+        
+        // Verificar si este mes específico tiene beca
+        if (comp.meses_beca && comp.descuento_aplicado) {
+          const mesesConBeca = comp.meses_beca.split(',').map(m => m.trim()).filter(m => m);
+          const mesNormalizado = mes.toLowerCase();
+          const tieneDescuentoEsteMes = mesesConBeca.some(m => m.toLowerCase() === mesNormalizado);
+          
+          if (tieneDescuentoEsteMes) {
+            // Aplicar descuento solo a este mes específico
+            montoEsperado = Math.round(montoBaseSinDescuento * (1 - comp.descuento_aplicado) * 100) / 100;
+          } else {
+            // Sin descuento para este mes
+            montoEsperado = Math.round(montoBaseSinDescuento * 100) / 100;
+          }
+        } else {
+          // Sin beca, usar monto base
+          montoEsperado = Math.round(montoBaseSinDescuento * 100) / 100;
+        }
+      }
+      
       const pagosMes = pagosEst.filter(p => p.tipo_pago === 'cuota' && p.mes === mes);
       const montoPagado = pagosMes.reduce((sum, p) => sum + Number(p.monto), 0);
       let estado = '';
@@ -181,6 +216,16 @@ function Reportes() {
     doc.save('resumen_pagos.pdf');
   };
 
+  // Funciones para el menú hamburguesa
+  const cerrarMenuHamburguesa = () => {
+    setMenuHamburguesaVisible(false);
+  };
+
+  const handleLogout = () => {
+    AuthService.logout();
+    window.location.href = '/login';
+  };
+
   if (loading) {
     return (
       <div className="container">
@@ -199,9 +244,23 @@ function Reportes() {
     <div className="container">
       <div className="page-inner">
         <div className="d-flex align-items-left align-items-md-center flex-column flex-md-row pt-2 pb-4">
-          <div>
-            <h3 className="fw-bold mb-3">Resumen de Pagos de Estudiantes</h3>
-            <h6 className="op-7 mb-2">Control y seguimiento de pagos por estudiante</h6>
+          <div className="d-flex justify-content-between align-items-center w-100">
+            <div>
+              <h3 className="fw-bold mb-3">Resumen de Pagos de Estudiantes</h3>
+              <h6 className="op-7 mb-2">Control y seguimiento de pagos por estudiante</h6>
+            </div>
+            <button 
+              className="btn btn-outline-primary d-md-none"
+              onClick={() => setMenuHamburguesaVisible(true)}
+              style={{ 
+                border: 'none', 
+                background: 'transparent',
+                fontSize: '1.5rem',
+                padding: '0.5rem'
+              }}
+            >
+              <i className="fas fa-bars"></i>
+            </button>
           </div>
         </div>
 
@@ -415,6 +474,301 @@ function Reportes() {
             </div>
           </div>
         </div>
+
+        {/* Modal del menú hamburguesa */}
+        {menuHamburguesaVisible && (
+          <div className="modal fade show d-block" style={{ background: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
+            <div className="modal-dialog modal-fullscreen-sm-down">
+              <div className="modal-content" style={{ 
+                border: 'none', 
+                borderRadius: '0',
+                height: '100vh',
+                maxHeight: '100vh'
+              }}>
+                <div className="modal-header" style={{ 
+                  borderBottom: '1px solid #dee2e6',
+                  backgroundColor: '#f8f9fa'
+                }}>
+                  <div className="d-flex align-items-center">
+                    <div className="me-3">
+                      <i className="fas fa-user-circle text-primary" style={{ fontSize: '2rem' }}></i>
+                    </div>
+                    <div>
+                      <h6 className="mb-0">{userInfo?.nombre || 'Usuario'}</h6>
+                      <small className="text-muted">{userInfo?.rol || 'Rol'}</small>
+                    </div>
+                  </div>
+                  <button 
+                    type="button" 
+                    className="btn-close" 
+                    onClick={cerrarMenuHamburguesa}
+                  ></button>
+                </div>
+                
+                <div className="modal-body p-0">
+                  <div className="list-group list-group-flush">
+                    <Link 
+                      to="/" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-home me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Dashboard</span>
+                    </Link>
+
+                    <Link 
+                      to="/usuarios" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-users me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Usuarios</span>
+                    </Link>
+
+                    <Link 
+                      to="/estudiantes" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-list me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Estudiantes</span>
+                    </Link>
+
+                    <Link 
+                      to="/becas" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-gift me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Becas</span>
+                    </Link>
+
+                    <Link 
+                      to="/compromiso" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-file-invoice-dollar me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Compromiso Económico</span>
+                    </Link>
+
+                    <Link 
+                      to="/academia" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-graduation-cap me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Academia</span>
+                    </Link>
+
+                    <Link 
+                      to="/almacenes" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-warehouse me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Almacenes</span>
+                    </Link>
+
+                    <Link 
+                      to="/productos" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-boxes me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Productos</span>
+                    </Link>
+
+                    <Link 
+                      to="/tienda" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-store me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Tienda</span>
+                    </Link>
+
+                    <Link 
+                      to="/compras-administradora" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-shopping-cart me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Compras Administradora</span>
+                    </Link>
+
+                    <Link 
+                      to="/inventario-almacen" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-boxes me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Inventario de Almacén</span>
+                    </Link>
+
+                    <Link 
+                      to="/reporte-ventas" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Reporte de Ventas</span>
+                    </Link>
+
+                    <Link 
+                      to="/resumen-ganancias-perdidas" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-chart-line me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Ganancias y Pérdidas</span>
+                    </Link>
+
+                    <Link 
+                      to="/ingresos-academicos" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-university me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Ingresos Académicos</span>
+                    </Link>
+
+                    <Link 
+                      to="/movimientos-gastos" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-exchange-alt me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Movimientos y Gastos</span>
+                    </Link>
+
+                    <Link 
+                      to="/reportes" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Reportes Tradicionales</span>
+                    </Link>
+
+                    <button 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={handleLogout}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem',
+                        background: 'none',
+                        width: '100%',
+                        textAlign: 'left'
+                      }}
+                    >
+                      <i className="fas fa-sign-out-alt me-3 text-danger" style={{ width: '20px' }}></i>
+                      <span>Cerrar Sesión</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

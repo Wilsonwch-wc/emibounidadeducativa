@@ -46,17 +46,19 @@ const Compromiso = () => {
   const [subiendoComprobante, setSubiendoComprobante] = useState(false);
   // Agregar estados para mes, año y forma de pago
   const [mesPago, setMesPago] = useState('');
-  const [anioPago, setAnioPago] = useState(new Date().getFullYear());
   const [formaPago, setFormaPago] = useState('Efectivo');
   // Agregar estados para los filtros
   const [filtroTipo, setFiltroTipo] = useState('Todos');
   const [filtroMes, setFiltroMes] = useState('Todos');
   const [niveles, setNiveles] = useState([]);
-  const [errorMaterial, setErrorMaterial] = useState("");
-  const [errorCuota, setErrorCuota] = useState("");
   // Estados para número de comprobante y NIT/CI
   const [numeroComprobante, setNumeroComprobante] = useState('');
   const [nitCi, setNitCi] = useState('');
+
+  // Estados para selección de meses específicos
+  const [mesesSeleccionados, setMesesSeleccionados] = useState([]);
+  const [mostrarSeleccionMeses, setMostrarSeleccionMeses] = useState(false);
+  const [mostrarModalPago, setMostrarModalPago] = useState(false);
 
   // Estados para manejar múltiples inscripciones
   const [inscripciones, setInscripciones] = useState([]);
@@ -99,6 +101,18 @@ const Compromiso = () => {
       .then(setNiveles)
       .catch(() => setNiveles([]));
   }, []);
+
+  // Efecto para inicializar los campos de pago cuando se seleccionan meses
+  useEffect(() => {
+    if (mesesSeleccionados.length > 0) {
+      const montoCalculado = calcularMontoMesesSeleccionados();
+      setPagoCuota(montoCalculado.toString());
+      setPagoMaterial('0');
+    } else {
+      setPagoCuota('');
+      setPagoMaterial('');
+    }
+  }, [mesesSeleccionados, compromiso]);
 
   const getBecaEstudiante = (id_beca) => {
     if (!id_beca) return null;
@@ -448,166 +462,256 @@ const Compromiso = () => {
     };
   };
 
-  // Registro de pagos
-  const registrarPagoFlexible = async () => {
-    if (!compromiso) return;
+
+
+  // Funciones para selección de meses específicos
+  const toggleMesSeleccionado = (mes) => {
+    setMesesSeleccionados(prev => {
+      if (prev.includes(mes)) {
+        return prev.filter(m => m !== mes);
+      } else {
+        return [...prev, mes];
+      }
+    });
+  };
+
+  const seleccionarTodosLosMeses = () => {
+    setMesesSeleccionados([...mesesPagos]);
+  };
+
+  const limpiarSeleccionMeses = () => {
+    setMesesSeleccionados([]);
+  };
+
+  // Función para calcular el resumen correcto del compromiso
+  const calcularResumenCompromiso = () => {
+    if (!form.costo_mensual || !inscripcionSeleccionada) return null;
+
+    const costoTotal = Number(form.costo_mensual);
+    const cuotaMensualBase = costoTotal / 10; // Dividir en 10 cuotas
+    const beca = getBecaEstudiante(form.id_beca);
+    const descuentoPorc = beca ? Number(beca.descuento) : 0;
+    const materialDidactico = 400;
+
+    // Obtener meses con beca de la inscripción seleccionada
+    const mesesConBeca = inscripcionSeleccionada.meses_beca 
+      ? inscripcionSeleccionada.meses_beca.split(',').map(m => m.trim()).filter(m => m)
+      : [];
+
+    // Calcular totales
+    const mesesSinBeca = 10 - mesesConBeca.length;
+    const cuotaConDescuento = cuotaMensualBase * (1 - descuentoPorc / 100);
     
-    try {
-      // Validación: no permitir pagar más de lo pendiente en material didáctico
-      const montoEsperadoMaterial = compromiso ? compromiso.total_material : 400;
-      const montoPagadoMaterial = pagos.filter(p => p.tipo_pago === 'material').reduce((sum, p) => sum + Number(p.monto), 0);
-      const saldoPendienteMaterialTemp = Math.max(montoEsperadoMaterial - montoPagadoMaterial, 0);
-      if (parseFloat(pagoMaterial) > saldoPendienteMaterialTemp) {
-        setErrorMaterial(`No puedes pagar más de Bs ${saldoPendienteMaterialTemp} en material didáctico.`);
-        return;
+    const totalMesesSinBeca = mesesSinBeca * cuotaMensualBase;
+    const totalMesesConBeca = mesesConBeca.length * cuotaConDescuento;
+    const totalConDescuento = totalMesesSinBeca + totalMesesConBeca;
+    const totalGeneral = totalConDescuento + materialDidactico;
+    const descuentoTotal = (mesesConBeca.length * cuotaMensualBase * descuentoPorc / 100);
+
+    return {
+      costoTotal,
+      cuotaMensualBase,
+      descuentoPorc,
+      mesesConBeca,
+      mesesSinBeca,
+      cuotaConDescuento,
+      totalMesesSinBeca,
+      totalMesesConBeca,
+      totalConDescuento,
+      materialDidactico,
+      totalGeneral,
+      descuentoTotal
+    };
+  };
+
+  // Función para calcular el monto específico de un mes (considerando becas)
+  const calcularMontoMes = (mes) => {
+    if (!compromiso || !form.costo_mensual) return 0;
+    
+    // Usar el monto base sin descuento del nivel
+    const montoBaseSinDescuento = Number(form.costo_mensual) / 10;
+    
+    // Verificar si este mes específico tiene beca aplicada
+    // Buscar en la inscripción original los meses con beca
+    if (inscripcionSeleccionada && inscripcionSeleccionada.meses_beca) {
+      const mesesConBeca = inscripcionSeleccionada.meses_beca.split(',').map(m => m.trim()).filter(m => m);
+      const mesNormalizado = mes.toLowerCase();
+      const tieneDescuentoEsteMes = mesesConBeca.some(m => m.toLowerCase() === mesNormalizado);
+      
+      if (tieneDescuentoEsteMes && compromiso.descuento_aplicado > 0) {
+        // Aplicar descuento solo a este mes específico
+        return Math.round(montoBaseSinDescuento * (1 - compromiso.descuento_aplicado) * 100) / 100;
+      }
+    }
+    
+    // Si no tiene beca este mes específico, devolver monto base sin descuento
+    return Math.round(montoBaseSinDescuento * 100) / 100;
+  };
+
+  // Función para verificar si un mes ya está pagado
+  const mesEstaPagado = (mes) => {
+    if (!pagos || pagos.length === 0) return false;
+    
+    // Buscar pagos que incluyan este mes
+    return pagos.some(pago => {
+      if (pago.mes && pago.mes.includes(',')) {
+        // Si el mes contiene comas, es un pago múltiple
+        const mesesPago = pago.mes.split(',');
+        return mesesPago.includes(mes);
       } else {
-        setErrorMaterial("");
+        // Pago individual
+        return pago.mes === mes;
       }
-      
-      // Validación: no permitir pagar más de lo pendiente en mensualidad
-      const montoEsperadoCuota = compromiso ? Math.round((compromiso.total_cuotas / 10) * 100) / 100 : 0;
-      const montoPagadoCuota = pagos.filter(p => p.mes === mesPago && p.tipo_pago === 'cuota').reduce((sum, p) => sum + Number(p.monto), 0);
-      const saldoPendienteCuotaTemp = Math.max(montoEsperadoCuota - montoPagadoCuota, 0);
-      if (parseFloat(pagoCuota) > saldoPendienteCuotaTemp) {
-        setErrorCuota(`No puedes pagar más de Bs ${saldoPendienteCuotaTemp} en la mensualidad de este mes.`);
-        return;
-      } else {
-        setErrorCuota("");
-      }
-      
-      let pagosARegistrar = [];
-      // Generar detalle automático mejorado
-      let detalleAuto = '';
-      const fechaHoy = new Date().toISOString().slice(0, 10);
-      if (parseFloat(pagoCuota) > 0 && parseFloat(pagoMaterial) > 0) {
-        detalleAuto = `Pago registrado el ${fechaHoy}: Bs ${pagoCuota} por la mensualidad de ${mesPago} y Bs ${pagoMaterial} por material didáctico.`;
-      } else if (parseFloat(pagoCuota) > 0) {
-        detalleAuto = `Pago registrado el ${fechaHoy}: Bs ${pagoCuota} por la mensualidad de ${mesPago}.`;
-      } else if (parseFloat(pagoMaterial) > 0) {
-        detalleAuto = `Pago registrado el ${fechaHoy}: Bs ${pagoMaterial} por material didáctico.`;
-      }
-      
-      const obsFinal = observacionPago.trim() ? observacionPago : 'ninguna observación';
-      let pagoCuotaObj = null;
-      let pagoMaterialObj = null;
-      
-      if (parseFloat(pagoCuota) > 0) {
-        pagoCuotaObj = {
-          id_compromiso: compromiso.id,
-          fecha_pago: fechaHoy,
-          monto: pagoCuota,
-          tipo_pago: 'cuota',
-          detalle: detalleAuto,
-          mes: mesPago,
-          anio: anioPago,
-          forma_pago: formaPago,
-          observacion: obsFinal,
-          numero_comprobante: numeroComprobante.trim() || null,
-          nit_ci: nitCi.trim() || null
-        };
-        pagosARegistrar.push(pagoCuotaObj);
-      }
-      
-      if (parseFloat(pagoMaterial) > 0) {
-        pagoMaterialObj = {
-          id_compromiso: compromiso.id,
-          fecha_pago: fechaHoy,
-          monto: pagoMaterial,
-          tipo_pago: 'material',
-          detalle: detalleAuto,
-          mes: mesPago,
-          anio: anioPago,
-          forma_pago: formaPago,
-          observacion: obsFinal,
-          numero_comprobante: numeroComprobante.trim() || null,
-          nit_ci: nitCi.trim() || null
-        };
-        pagosARegistrar.push(pagoMaterialObj);
-      }
-      
-      // Registrar pagos y verificar respuestas
-      let pagosExitosos = 0;
-      let erroresPago = [];
-      
-      for (const pago of pagosARegistrar) {
-        try {
-          const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
-            method: 'POST',
-            headers: { 
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${localStorage.getItem('token')}`
-            },
-            body: JSON.stringify(pago)
-          });
-          
-          const result = await response.json();
-          
-          if (response.ok && result.ok) {
-            pagosExitosos++;
-            console.log('Pago registrado exitosamente:', result);
-          } else {
-            erroresPago.push(`Error al registrar pago de ${pago.tipo_pago}: ${result.message || 'Error desconocido'}`);
-            console.error('Error en respuesta del servidor:', result);
-          }
-        } catch (fetchError) {
-          erroresPago.push(`Error de conexión al registrar pago de ${pago.tipo_pago}: ${fetchError.message}`);
-          console.error('Error de fetch:', fetchError);
+    });
+  };
+
+  // Función para verificar si un mes está completamente pagado
+  const mesEstaCompletamentePagado = (mes) => {
+    if (!pagos || pagos.length === 0 || !compromiso) return false;
+    
+    const montoTotalMes = calcularMontoMes(mes);
+    const montoPagadoMes = obtenerMontoPagadoMes(mes);
+    
+    return montoPagadoMes >= montoTotalMes;
+  };
+
+  // Función para obtener el monto total pagado de un mes específico
+  const obtenerMontoPagadoMes = (mes) => {
+    if (!pagos || pagos.length === 0) return 0;
+    
+    let montoPagado = 0;
+    
+    pagos.forEach(pago => {
+      if (pago.mes && pago.mes.includes(',')) {
+        // Pago múltiple - dividir el monto entre los meses
+        const mesesPago = pago.mes.split(',').map(m => m.trim());
+        if (mesesPago.includes(mes)) {
+          montoPagado += Number(pago.monto) / mesesPago.length;
         }
+      } else if (pago.mes === mes) {
+        // Pago individual
+        montoPagado += Number(pago.monto);
       }
+    });
+    
+    return montoPagado;
+  };
+
+  // Función para obtener el monto pendiente de un mes
+  const obtenerMontoPendienteMes = (mes) => {
+    const montoTotal = calcularMontoMes(mes);
+    const montoPagado = obtenerMontoPagadoMes(mes);
+    const pendiente = montoTotal - montoPagado;
+    
+    return pendiente > 0 ? pendiente : 0;
+  };
+
+  // Función para verificar si un mes tiene pago parcial
+  const mesTienePagoParcial = (mes) => {
+    const montoPagado = obtenerMontoPagadoMes(mes);
+    const montoTotal = calcularMontoMes(mes);
+    
+    return montoPagado > 0 && montoPagado < montoTotal;
+  };
+
+  // Función para verificar si un mes tiene beca aplicada
+  const mesTieneBeca = (mes) => {
+    if (!compromiso || !compromiso.descuento_aplicado || !inscripcionSeleccionada) return false;
+    
+    // Verificar si este mes específico está en la lista de meses con beca
+    if (inscripcionSeleccionada.meses_beca) {
+      const mesesConBeca = inscripcionSeleccionada.meses_beca.split(',').map(m => m.trim()).filter(m => m);
+      const mesNormalizado = mes.toLowerCase();
+      return mesesConBeca.some(m => m.toLowerCase() === mesNormalizado);
+    }
+    
+    return false;
+  };
+
+  const calcularMontoMesesSeleccionados = () => {
+    if (!compromiso || mesesSeleccionados.length === 0) return 0;
+    
+    return mesesSeleccionados.reduce((total, mes) => {
+      // Para meses con pago parcial, solo sumar el monto pendiente
+      const montoPendiente = obtenerMontoPendienteMes(mes);
+      return total + (montoPendiente > 0 ? montoPendiente : calcularMontoMes(mes));
+    }, 0);
+  };
+
+  const pagarMesesSeleccionados = async () => {
+    if (!compromiso || mesesSeleccionados.length === 0) {
+      showError('Error', 'Debe seleccionar al menos un mes para pagar');
+      return;
+    }
+
+    // Calcular el total real a pagar (cuota + material)
+    const montoCuota = parseFloat(pagoCuota) || 0;
+    const montoMaterial = parseFloat(pagoMaterial) || 0;
+    const montoTotal = montoCuota + montoMaterial;
+
+    if (montoTotal <= 0) {
+      showError('Error', 'El monto a pagar debe ser mayor a 0');
+      return;
+    }
+
+    try {
+      const token = localStorage.getItem('token');
+      const fechaHoy = new Date().toISOString().slice(0, 10);
+      const detalleAuto = `Pago por ${mesesSeleccionados.length} mes(es): ${mesesSeleccionados.join(', ')} - Cuota: Bs ${montoCuota} - Material: Bs ${montoMaterial} - ${fechaHoy}`;
       
-      // Mostrar resultados al usuario
-      if (pagosExitosos > 0) {
-        showSuccess('Pagos registrados', `${pagosExitosos} pago(s) registrado(s) exitosamente. Puedes continuar registrando más pagos.`);
-        
-        // Calcular saldos pendientes para cada concepto
-        let pagadoMesCuota = pagos.filter(p => p.mes === mesPago && p.tipo_pago === 'cuota').reduce((sum, p) => sum + Number(p.monto), 0);
-        let pagadoMesMaterial = pagos.filter(p => p.mes === mesPago && p.tipo_pago === 'material').reduce((sum, p) => sum + Number(p.monto), 0);
-        if (pagoCuotaObj) pagadoMesCuota += Number(pagoCuota);
-        if (pagoMaterialObj) pagadoMesMaterial += Number(pagoMaterial);
-        const esperadoCuota = compromiso ? Math.round((compromiso.total_cuotas / 10) * 100) / 100 : 0;
-        const esperadoMaterial = compromiso ? compromiso.total_material : 400;
-        const saldoPendienteCuota = Math.max(esperadoCuota - pagadoMesCuota, 0);
-        const saldoPendienteMaterial = Math.max(esperadoMaterial - pagadoMesMaterial, 0);
-        
-        // Llamar a generarPDFPago con ambos montos si corresponde
-        generarPDFPago({
-          ...pagoCuotaObj,
-          ...pagoMaterialObj,
-          monto_cuota: pagoCuotaObj ? pagoCuotaObj.monto : 0,
-          monto_material: pagoMaterialObj ? pagoMaterialObj.monto : 0,
-          saldoPendienteCuota,
-          saldoPendienteMaterial,
-          tipo_pago: pagoCuotaObj && pagoMaterialObj ? undefined : (pagoCuotaObj ? 'cuota' : 'material'),
-          monto: pagoCuotaObj ? pagoCuotaObj.monto : (pagoMaterialObj ? pagoMaterialObj.monto : 0)
-        }, form, saldoPendienteCuota);
+      const pagoData = {
+        id_compromiso: compromiso.id,
+        fecha_pago: fechaHoy,
+        monto: montoTotal,
+        tipo_pago: 'cuota',
+        detalle: detalleAuto,
+        mes: mesesSeleccionados.join(','),
+        anio: new Date().getFullYear(),
+        forma_pago: formaPago || 'Efectivo',
+        observacion: observacionPago.trim() || 'Pago por meses específicos',
+        numero_comprobante: numeroComprobante.trim() || null,
+        nit_ci: nitCi.trim() || null
+      };
+
+      const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify(pagoData)
+      });
+
+      if (response.ok) {
+        showSuccess('Éxito', `Pago de Bs ${montoTotal.toFixed(2)} registrado exitosamente por ${mesesSeleccionados.length} mes(es)`);
         
         // Limpiar formulario
+        setMesesSeleccionados([]);
         setPagoCuota('');
         setPagoMaterial('');
         setObservacionPago('');
-        setMesPago('');
-        setFormaPago('Efectivo');
         setNumeroComprobante('');
         setNitCi('');
+        setFormaPago('');
         
-        // Recargar pagos y compromiso para actualizar la tabla
-        if (inscripcionSeleccionada) {
-          await cargarCompromiso(inscripcionSeleccionada.id);
+        // Cerrar modal
+        setMostrarModalPago(false);
+        
+        // Recargar datos del compromiso sin resetear el estudiante seleccionado
+        if (compromiso && compromiso.id_inscripcion) {
+          await cargarCompromiso(compromiso.id_inscripcion);
         }
-        
-        // Mantener la sección de pagos activa
-        activarSeccionPagos();
+      } else {
+        const errorData = await response.json();
+        showError('Error', errorData.message || 'Error al registrar el pago');
       }
-      
-      if (erroresPago.length > 0) {
-        showError('Errores en el registro', erroresPago.join('\n'));
-      }
-      
     } catch (error) {
-      console.error('Error general al registrar pagos:', error);
-      showError('Error inesperado', `Error inesperado al registrar los pagos: ${error.message}`);
+      console.error('Error al pagar meses seleccionados:', error);
+      showError('Error', 'Error de conexión al registrar el pago');
     }
   };
+
+
 
   // Cálculos de saldos
   const pagadoCuotas = pagos.filter(p => p.tipo_pago === 'cuota' || p.tipo_pago === 'ambos').reduce((sum, p) => sum + Number(p.monto), 0);
@@ -899,41 +1003,64 @@ const Compromiso = () => {
             </div>
           )}
 
-          {/* Eliminar cualquier tabla de resumen previa antigua que muestre valores estáticos como Bs 7500. Dejar solo la tabla dinámica que usa form.costo_mensual. */}
           {/* Si no hay compromiso, mostrar resumen y botón para registrar */}
           {!compromiso && (
             <div className="card mb-3 shadow-sm">
               <div className="card-body">
                 <h5 className="card-title mb-3">Resumen previo al compromiso</h5>
-                <table className="table table-bordered w-auto mb-3">
-                  <tbody>
-                    <tr>
-                      <th>Monto original (10 cuotas)</th>
-                      <td>Bs {form.costo_mensual || 0}</td>
-                    </tr>
-                    <tr>
-                      <th>Descuento aplicado</th>
-                      <td>{getBecaEstudiante(form.id_beca)?.descuento || 0}%</td>
-                    </tr>
-                    <tr>
-                      <th>Monto con descuento</th>
-                      <td>Bs {Math.round((Number(form.costo_mensual || 0) - (Number(form.costo_mensual || 0) * ((getBecaEstudiante(form.id_beca)?.descuento || 0) / 100))) * 100) / 100}</td>
-                    </tr>
-                    <tr>
-                      <th>Valor de cada cuota</th>
-                      <td>Bs {Math.round(((Number(form.costo_mensual || 0) - (Number(form.costo_mensual || 0) * ((getBecaEstudiante(form.id_beca)?.descuento || 0) / 100))) / 10) * 100) / 100}</td>
-                    </tr>
-                    <tr>
-                      <th>Material didáctico</th>
-                      <td>Bs 400</td>
-                    </tr>
-                    <tr>
-                      <th>Total general</th>
-                      <td><strong>Bs {Math.round((Number(form.costo_mensual || 0) - (Number(form.costo_mensual || 0) * ((getBecaEstudiante(form.id_beca)?.descuento || 0) / 100))) * 100) / 100 + 400}</strong></td>
-                    </tr>
-                  </tbody>
-                </table>
-                <button className="btn btn-success" onClick={() => setShowModal(true)}>Registrar compromiso</button>
+                {(() => {
+                  const resumen = calcularResumenCompromiso();
+                  if (!resumen) return <p className="text-muted">Selecciona una inscripción para ver el resumen</p>;
+                  
+                  return (
+                    <>
+                      <div className="row mb-3">
+                        <div className="col-md-6">
+                          <h6 className="text-primary">Información de la beca</h6>
+                          <p className="mb-1"><strong>Descuento:</strong> {resumen.descuentoPorc}%</p>
+                          <p className="mb-1"><strong>Meses con beca:</strong> {resumen.mesesConBeca.length > 0 ? resumen.mesesConBeca.join(', ') : 'Ninguno'}</p>
+                          <p className="mb-0"><strong>Meses sin beca:</strong> {resumen.mesesSinBeca}</p>
+                        </div>
+                        <div className="col-md-6">
+                          <h6 className="text-primary">Cálculo de cuotas</h6>
+                          <p className="mb-1"><strong>Cuota mensual base:</strong> Bs {resumen.cuotaMensualBase.toFixed(2)}</p>
+                          <p className="mb-1"><strong>Cuota con descuento:</strong> Bs {resumen.cuotaConDescuento.toFixed(2)}</p>
+                          <p className="mb-0"><strong>Descuento total:</strong> Bs {resumen.descuentoTotal.toFixed(2)}</p>
+                        </div>
+                      </div>
+                      
+                      <table className="table table-bordered w-auto mb-3">
+                        <tbody>
+                          <tr>
+                            <th>Total sin descuento (nivel {inscripcionSeleccionada?.nivel_nombre})</th>
+                            <td>Bs {resumen.costoTotal.toFixed(2)}</td>
+                          </tr>
+                          <tr>
+                            <th>Total con descuento aplicado</th>
+                            <td>Bs {resumen.totalConDescuento.toFixed(2)}</td>
+                          </tr>
+                          <tr>
+                            <th>Material didáctico</th>
+                            <td>Bs {resumen.materialDidactico.toFixed(2)}</td>
+                          </tr>
+                          <tr className="table-success">
+                            <th><strong>Total general</strong></th>
+                            <td><strong>Bs {resumen.totalGeneral.toFixed(2)}</strong></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      
+                      <div className="alert alert-info">
+                        <h6 className="alert-heading">Desglose detallado:</h6>
+                        <p className="mb-1">• {resumen.mesesSinBeca} meses sin beca: {resumen.mesesSinBeca} × Bs {resumen.cuotaMensualBase.toFixed(2)} = Bs {resumen.totalMesesSinBeca.toFixed(2)}</p>
+                        <p className="mb-0">• {resumen.mesesConBeca.length} meses con beca ({resumen.descuentoPorc}%): {resumen.mesesConBeca.length} × Bs {resumen.cuotaConDescuento.toFixed(2)} = Bs {resumen.totalMesesConBeca.toFixed(2)}</p>
+                      </div>
+                    </>
+                  );
+                })()}
+                <button className="btn btn-success" onClick={() => setShowModal(true)} disabled={!inscripcionSeleccionada}>
+                  Registrar compromiso
+                </button>
               </div>
             </div>
           )}
@@ -1211,9 +1338,14 @@ const Compromiso = () => {
                         {mesesPagos.map((mes) => {
                           const mesesBeca = (compromiso.meses_beca || '').split(',').map(m => m.trim());
                           const tieneDescuento = mesesBeca.includes(mes);
+                          
+                          // Calcular el monto base sin descuento
+                          const montoBaseSinDescuento = Number(form.costo_mensual) / 10;
+                          
+                          // Aplicar descuento solo si este mes específico tiene beca
                           const montoEsperado = tieneDescuento
-                            ? Math.round((compromiso.total_cuotas / 10) * 100) / 100
-                            : Math.round(((Number(form.costo_mensual) / 10) || 0) * 100) / 100;
+                            ? Math.round(montoBaseSinDescuento * (1 - compromiso.descuento_aplicado) * 100) / 100
+                            : Math.round(montoBaseSinDescuento * 100) / 100;
                           const pagosMes = pagos.filter(p => p.tipo_pago === 'cuota' && p.mes === mes);
                           const montoPagado = pagosMes.reduce((sum, p) => sum + Number(p.monto), 0);
                           const saldoPendiente = Math.max(montoEsperado - montoPagado, 0);
@@ -1272,62 +1404,541 @@ const Compromiso = () => {
                   </div>
                 </div>
               )}
-              {/* Saldos pendientes */}
-              {/* Registro de pagos */}
-              <div className="card mb-3">
-                <div className="card-header bg-success text-white">Registrar Pago</div>
-                <div className="card-body row g-3 align-items-end">
-                  <div className="col-md-3">
-                    <label className="form-label">Mes</label>
-                    <select className="form-select" value={mesPago} onChange={e => setMesPago(e.target.value)} required>
-                      <option value="">Selecciona mes</option>
-                      {mesesPagos.map(m => <option key={m} value={m}>{m.charAt(0).toUpperCase() + m.slice(1)}</option>)}
-                    </select>
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Año</label>
-                    <input type="number" className="form-control" value={anioPago} onChange={e => setAnioPago(e.target.value)} min="2020" max="2100" required />
-                  </div>
-                  <div className="col-md-3">
-                    <label className="form-label">Forma de pago</label>
-                    <select className="form-select" value={formaPago} onChange={e => setFormaPago(e.target.value)} required>
-                      <option value="Efectivo">Efectivo</option>
-                      <option value="Transferencia">Transferencia</option>
-                      <option value="QR">QR</option>
-                      <option value="Otro">Otro</option>
-                    </select>
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Monto mensualidad</label>
-                    <input type="number" className="form-control" value={pagoCuota} min="0" onChange={e => setPagoCuota(e.target.value)} />
-                    {errorCuota && <div className="text-danger mt-1">{errorCuota}</div>}
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Monto material didáctico</label>
-                    <input type="number" className="form-control" value={pagoMaterial} min="0" onChange={e => setPagoMaterial(e.target.value)} />
-                    {errorMaterial && <div className="text-danger mt-1">{errorMaterial}</div>}
-                  </div>
-                  <div className="col-md-3 mt-2">
-                    <label className="form-label">Número de comprobante</label>
-                    <input type="text" className="form-control" value={numeroComprobante} onChange={e => setNumeroComprobante(e.target.value)} placeholder="Ej: 001-123456" />
-                  </div>
-                  <div className="col-md-3 mt-2">
-                    <label className="form-label">NIT/CI del pagador</label>
-                    <input type="text" className="form-control" value={nitCi} onChange={e => setNitCi(e.target.value)} placeholder="Ej: 12345678 o 12345678-1A" />
-                  </div>
-                  {/* <div className="col-md-6 mt-2">
-                    <label className="form-label">Detalle</label>
-                    <input type="text" className="form-control" value={detallePago} onChange={e => setDetallePago(e.target.value)} />
-                  </div> */}
-                  <div className="col-md-6 mt-2">
-                    <label className="form-label">Observación</label>
-                    <input type="text" className="form-control" value={observacionPago} onChange={e => setObservacionPago(e.target.value)} placeholder="(ninguna observación)" />
-                  </div>
-                  <div className="col-12 mt-2">
-                    <button className="btn btn-primary" onClick={registrarPagoFlexible} disabled={!pagoCuota && !pagoMaterial || !mesPago || !anioPago || !formaPago}>Registrar Pago</button>
+
+
+              {/* Botón para abrir modal de pago */}
+              {compromiso && (
+                <div className="card mb-3">
+                  <div className="card-body text-center">
+                    <button 
+                      className="btn btn-success btn-lg"
+                      onClick={() => setMostrarModalPago(true)}
+                    >
+                      <i className="fas fa-credit-card me-2"></i>
+                      Registrar Nuevo Pago
+                    </button>
                   </div>
                 </div>
-              </div>
+              )}
+
+              {/* Modal de Registro de Pagos */}
+              {mostrarModalPago && (
+                <div className="modal show d-block" style={{backgroundColor: 'rgba(0,0,0,0.5)'}}>
+                  <div className="modal-dialog modal-xl">
+                    <div className="modal-content">
+                      <div className="modal-header bg-success text-white">
+                        <h5 className="modal-title">
+                          <i className="fas fa-calendar-check me-2"></i>
+                          Seleccionar Meses para Pagar
+                        </h5>
+                        <button 
+                          type="button" 
+                          className="btn-close btn-close-white" 
+                          onClick={() => setMostrarModalPago(false)}
+                        ></button>
+                      </div>
+                      <div className="modal-body">
+                        {/* Botones de acción */}
+                        <div className="d-flex gap-2 mb-3">
+                          <button 
+                            className="btn btn-outline-success" 
+                            onClick={seleccionarTodosLosMeses}
+                          >
+                            <i className="fas fa-check-double me-1"></i>
+                            Seleccionar Todos los Meses
+                          </button>
+                          <button 
+                            className="btn btn-outline-secondary" 
+                            onClick={limpiarSeleccionMeses}
+                          >
+                            <i className="fas fa-times me-1"></i>
+                            Limpiar Selección
+                          </button>
+                        </div>
+                        
+                        {/* Instrucciones */}
+                        <div className="alert alert-info mb-3">
+                          <i className="fas fa-info-circle me-2"></i>
+                          <strong>Instrucciones:</strong> Selecciona 1 mes, varios meses, o todos los meses que quieres pagar. Los meses ya pagados aparecen deshabilitados.
+                          <br />
+                          <strong>Seleccionados: {mesesSeleccionados.length} de {mesesPagos.length} meses</strong>
+                        </div>
+
+                        {/* Grid de meses mejorado - Diseño organizado en filas 3-3-3-1 */}
+                         <div className="mb-4">
+                           {/* Primera fila: Febrero, Marzo, Abril */}
+                           <div className="row mb-2 justify-content-center">
+                             {mesesPagos.slice(0, 3).map(mes => {
+                               const montoMes = calcularMontoMes(mes);
+                               const estaCompletamentePagado = mesEstaCompletamentePagado(mes);
+                               const tienePagoParcial = mesTienePagoParcial(mes);
+                               const montoPendiente = obtenerMontoPendienteMes(mes);
+                               const tieneBeca = mesTieneBeca(mes);
+                               const estaSeleccionado = mesesSeleccionados.includes(mes);
+                               
+                               return (
+                                 <div key={mes} className="col-4 mb-2">
+                                   <div 
+                                      className={`border rounded p-1 text-center ${
+                                       estaCompletamentePagado 
+                                         ? 'bg-light border-secondary text-muted' 
+                                         : tienePagoParcial
+                                           ? estaSeleccionado
+                                             ? 'bg-warning bg-opacity-20 border-warning'
+                                             : 'bg-warning bg-opacity-10 border-warning'
+                                           : estaSeleccionado 
+                                             ? 'bg-primary bg-opacity-10 border-primary' 
+                                             : 'bg-white border-secondary'
+                                     }`}
+                                     style={{
+                                        cursor: estaCompletamentePagado ? 'not-allowed' : 'pointer',
+                                        minHeight: '70px',
+                                        transition: 'all 0.2s ease'
+                                      }}
+                                     onClick={() => !estaCompletamentePagado && toggleMesSeleccionado(mes)}
+                                   >
+                                     {/* Checkbox */}
+                                     <div className="mb-1">
+                                       <input
+                                         className="form-check-input"
+                                         type="checkbox"
+                                         id={`mes-${mes}`}
+                                         checked={estaSeleccionado}
+                                         onChange={() => toggleMesSeleccionado(mes)}
+                                         disabled={estaCompletamentePagado}
+                                         style={{transform: 'scale(1.1)'}}
+                                       />
+                                     </div>
+                                     
+                                     {/* Nombre del mes */}
+                                     <div className="fw-bold mb-1" style={{fontSize: '0.85rem'}}>
+                                       {mes.charAt(0).toUpperCase() + mes.slice(1)}
+                                     </div>
+                                     
+                                     {/* Badges de estado */}
+                                     <div className="mb-1">
+                                       {tieneBeca && (
+                                         <span className="badge bg-success me-1" style={{fontSize: '0.65rem'}}>
+                                           Beca
+                                         </span>
+                                       )}
+                                       {estaCompletamentePagado && (
+                                         <span className="badge bg-secondary me-1" style={{fontSize: '0.65rem'}}>
+                                           Pagado
+                                         </span>
+                                       )}
+                                       {tienePagoParcial && (
+                                         <span className="badge bg-warning me-1" style={{fontSize: '0.65rem'}}>
+                                           Parcial
+                                         </span>
+                                       )}
+                                     </div>
+                                     
+                                     {/* Monto */}
+                                     <div style={{fontSize: '0.75rem'}}>
+                                       {estaCompletamentePagado ? (
+                                         <span className="text-muted">✓ Completo</span>
+                                       ) : tienePagoParcial ? (
+                                         <div>
+                                           <div className="text-warning fw-bold">Pendiente:</div>
+                                           <div className="fw-bold text-dark">Bs {montoPendiente.toFixed(2)}</div>
+                                         </div>
+                                       ) : (
+                                         <span className="fw-bold text-dark">
+                                           Bs {montoMes}
+                                         </span>
+                                       )}
+                                     </div>
+                                   </div>
+                                 </div>
+                               );
+                             })}
+                           </div>
+
+                           {/* Segunda fila: Mayo, Junio, Julio */}
+                           <div className="row mb-2 justify-content-center">
+                             {mesesPagos.slice(3, 6).map(mes => {
+                               const montoMes = calcularMontoMes(mes);
+                               const estaCompletamentePagado = mesEstaCompletamentePagado(mes);
+                               const tienePagoParcial = mesTienePagoParcial(mes);
+                               const montoPendiente = obtenerMontoPendienteMes(mes);
+                               const tieneBeca = mesTieneBeca(mes);
+                               const estaSeleccionado = mesesSeleccionados.includes(mes);
+                               
+                               return (
+                                 <div key={mes} className="col-4 mb-2">
+                                   <div 
+                                     className={`border rounded p-1 text-center ${
+                                       estaCompletamentePagado 
+                                         ? 'bg-light border-secondary text-muted' 
+                                         : tienePagoParcial
+                                           ? estaSeleccionado
+                                             ? 'bg-warning bg-opacity-20 border-warning'
+                                             : 'bg-warning bg-opacity-10 border-warning'
+                                           : estaSeleccionado 
+                                             ? 'bg-primary bg-opacity-10 border-primary' 
+                                             : 'bg-white border-secondary'
+                                     }`}
+                                     style={{
+                                        cursor: estaCompletamentePagado ? 'not-allowed' : 'pointer',
+                                        minHeight: '70px',
+                                        transition: 'all 0.2s ease'
+                                      }}
+                                     onClick={() => !estaCompletamentePagado && toggleMesSeleccionado(mes)}
+                                   >
+                                     {/* Checkbox */}
+                                     <div className="mb-1">
+                                       <input
+                                         className="form-check-input"
+                                         type="checkbox"
+                                         id={`mes-${mes}`}
+                                         checked={estaSeleccionado}
+                                         onChange={() => toggleMesSeleccionado(mes)}
+                                         disabled={estaCompletamentePagado}
+                                         style={{transform: 'scale(1.1)'}}
+                                       />
+                                     </div>
+                                     
+                                     {/* Nombre del mes */}
+                                     <div className="fw-bold mb-1" style={{fontSize: '0.85rem'}}>
+                                       {mes.charAt(0).toUpperCase() + mes.slice(1)}
+                                     </div>
+                                     
+                                     {/* Badges de estado */}
+                                     <div className="mb-1">
+                                       {tieneBeca && (
+                                         <span className="badge bg-success me-1" style={{fontSize: '0.65rem'}}>
+                                           Beca
+                                         </span>
+                                       )}
+                                       {estaCompletamentePagado && (
+                                         <span className="badge bg-secondary me-1" style={{fontSize: '0.65rem'}}>
+                                           Pagado
+                                         </span>
+                                       )}
+                                       {tienePagoParcial && (
+                                         <span className="badge bg-warning me-1" style={{fontSize: '0.65rem'}}>
+                                           Parcial
+                                         </span>
+                                       )}
+                                     </div>
+                                     
+                                     {/* Monto */}
+                                     <div style={{fontSize: '0.75rem'}}>
+                                       {estaCompletamentePagado ? (
+                                         <span className="text-muted">✓ Completo</span>
+                                       ) : tienePagoParcial ? (
+                                         <div>
+                                           <div className="text-warning fw-bold">Pendiente:</div>
+                                           <div className="fw-bold text-dark">Bs {montoPendiente.toFixed(2)}</div>
+                                         </div>
+                                       ) : (
+                                         <span className="fw-bold text-dark">
+                                           Bs {montoMes}
+                                         </span>
+                                       )}
+                                     </div>
+                                   </div>
+                                 </div>
+                               );
+                             })}
+                           </div>
+
+                           {/* Tercera fila: Agosto, Septiembre, Octubre */}
+                           <div className="row mb-2 justify-content-center">
+                             {mesesPagos.slice(6, 9).map(mes => {
+                               const montoMes = calcularMontoMes(mes);
+                               const estaCompletamentePagado = mesEstaCompletamentePagado(mes);
+                               const tienePagoParcial = mesTienePagoParcial(mes);
+                               const montoPendiente = obtenerMontoPendienteMes(mes);
+                               const tieneBeca = mesTieneBeca(mes);
+                               const estaSeleccionado = mesesSeleccionados.includes(mes);
+                               
+                               return (
+                                 <div key={mes} className="col-4 mb-2">
+                                   <div 
+                                     className={`border rounded p-1 text-center ${
+                                       estaCompletamentePagado 
+                                         ? 'bg-light border-secondary text-muted' 
+                                         : tienePagoParcial
+                                           ? estaSeleccionado
+                                             ? 'bg-warning bg-opacity-20 border-warning'
+                                             : 'bg-warning bg-opacity-10 border-warning'
+                                           : estaSeleccionado 
+                                             ? 'bg-primary bg-opacity-10 border-primary' 
+                                             : 'bg-white border-secondary'
+                                     }`}
+                                     style={{
+                                        cursor: estaCompletamentePagado ? 'not-allowed' : 'pointer',
+                                        minHeight: '70px',
+                                        transition: 'all 0.2s ease'
+                                      }}
+                                     onClick={() => !estaCompletamentePagado && toggleMesSeleccionado(mes)}
+                                   >
+                                     {/* Checkbox */}
+                                     <div className="mb-1">
+                                       <input
+                                         className="form-check-input"
+                                         type="checkbox"
+                                         id={`mes-${mes}`}
+                                         checked={estaSeleccionado}
+                                         onChange={() => toggleMesSeleccionado(mes)}
+                                         disabled={estaCompletamentePagado}
+                                         style={{transform: 'scale(1.1)'}}
+                                       />
+                                     </div>
+                                     
+                                     {/* Nombre del mes */}
+                                     <div className="fw-bold mb-1" style={{fontSize: '0.85rem'}}>
+                                       {mes.charAt(0).toUpperCase() + mes.slice(1)}
+                                     </div>
+                                     
+                                     {/* Badges de estado */}
+                                     <div className="mb-1">
+                                       {tieneBeca && (
+                                         <span className="badge bg-success me-1" style={{fontSize: '0.65rem'}}>
+                                           Beca
+                                         </span>
+                                       )}
+                                       {estaCompletamentePagado && (
+                                         <span className="badge bg-secondary me-1" style={{fontSize: '0.65rem'}}>
+                                           Pagado
+                                         </span>
+                                       )}
+                                       {tienePagoParcial && (
+                                         <span className="badge bg-warning me-1" style={{fontSize: '0.65rem'}}>
+                                           Parcial
+                                         </span>
+                                       )}
+                                     </div>
+                                     
+                                     {/* Monto */}
+                                     <div style={{fontSize: '0.75rem'}}>
+                                       {estaCompletamentePagado ? (
+                                         <span className="text-muted">✓ Completo</span>
+                                       ) : tienePagoParcial ? (
+                                         <div>
+                                           <div className="text-warning fw-bold">Pendiente:</div>
+                                           <div className="fw-bold text-dark">Bs {montoPendiente.toFixed(2)}</div>
+                                         </div>
+                                       ) : (
+                                         <span className="fw-bold text-dark">
+                                           Bs {montoMes}
+                                         </span>
+                                       )}
+                                     </div>
+                                   </div>
+                                 </div>
+                               );
+                             })}
+                           </div>
+
+                           {/* Cuarta fila: Noviembre (centrado) */}
+                           <div className="row justify-content-center">
+                             {mesesPagos.slice(9, 10).map(mes => {
+                               const montoMes = calcularMontoMes(mes);
+                               const estaCompletamentePagado = mesEstaCompletamentePagado(mes);
+                               const tienePagoParcial = mesTienePagoParcial(mes);
+                               const montoPendiente = obtenerMontoPendienteMes(mes);
+                               const tieneBeca = mesTieneBeca(mes);
+                               const estaSeleccionado = mesesSeleccionados.includes(mes);
+                               
+                               return (
+                                 <div key={mes} className="col-4 mb-2">
+                                   <div 
+                                     className={`border rounded p-1 text-center ${
+                                       estaCompletamentePagado 
+                                         ? 'bg-light border-secondary text-muted' 
+                                         : tienePagoParcial
+                                           ? estaSeleccionado
+                                             ? 'bg-warning bg-opacity-20 border-warning'
+                                             : 'bg-warning bg-opacity-10 border-warning'
+                                           : estaSeleccionado 
+                                             ? 'bg-primary bg-opacity-10 border-primary' 
+                                             : 'bg-white border-secondary'
+                                     }`}
+                                     style={{
+                                        cursor: estaCompletamentePagado ? 'not-allowed' : 'pointer',
+                                        minHeight: '70px',
+                                        transition: 'all 0.2s ease'
+                                      }}
+                                     onClick={() => !estaCompletamentePagado && toggleMesSeleccionado(mes)}
+                                   >
+                                     {/* Checkbox */}
+                                     <div className="mb-1">
+                                       <input
+                                         className="form-check-input"
+                                         type="checkbox"
+                                         id={`mes-${mes}`}
+                                         checked={estaSeleccionado}
+                                         onChange={() => toggleMesSeleccionado(mes)}
+                                         disabled={estaCompletamentePagado}
+                                         style={{transform: 'scale(1.1)'}}
+                                       />
+                                     </div>
+                                     
+                                     {/* Nombre del mes */}
+                                     <div className="fw-bold mb-1" style={{fontSize: '0.85rem'}}>
+                                       {mes.charAt(0).toUpperCase() + mes.slice(1)}
+                                     </div>
+                                     
+                                     {/* Badges de estado */}
+                                     <div className="mb-1">
+                                       {tieneBeca && (
+                                         <span className="badge bg-success me-1" style={{fontSize: '0.65rem'}}>
+                                           Beca
+                                         </span>
+                                       )}
+                                       {estaCompletamentePagado && (
+                                         <span className="badge bg-secondary me-1" style={{fontSize: '0.65rem'}}>
+                                           Pagado
+                                         </span>
+                                       )}
+                                       {tienePagoParcial && (
+                                         <span className="badge bg-warning me-1" style={{fontSize: '0.65rem'}}>
+                                           Parcial
+                                         </span>
+                                       )}
+                                     </div>
+                                     
+                                     {/* Monto */}
+                                     <div style={{fontSize: '0.75rem'}}>
+                                       {estaCompletamentePagado ? (
+                                         <span className="text-muted">✓ Completo</span>
+                                       ) : tienePagoParcial ? (
+                                         <div>
+                                           <div className="text-warning fw-bold">Pendiente:</div>
+                                           <div className="fw-bold text-dark">Bs {montoPendiente.toFixed(2)}</div>
+                                         </div>
+                                       ) : (
+                                         <span className="fw-bold text-dark">
+                                           Bs {montoMes}
+                                         </span>
+                                       )}
+                                     </div>
+                                   </div>
+                                 </div>
+                               );
+                             })}
+                           </div>
+                         </div>
+
+                        {/* Resumen del pago */}
+                        {mesesSeleccionados.length > 0 && (
+                          <div className="alert alert-success border-success">
+                            <h6 className="mb-3">
+                              <i className="fas fa-calculator me-2"></i>
+                              Resumen del pago:
+                            </h6>
+                            <div className="row">
+                              <div className="col-md-6">
+                                <strong>Total a pagar:</strong> Bs {((parseFloat(pagoCuota) || 0) + (parseFloat(pagoMaterial) || 0)).toFixed(2)}
+                              </div>
+                              <div className="col-md-6">
+                                <strong>Meses seleccionados:</strong> {mesesSeleccionados.join(', ')}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Formulario de pago */}
+                        {mesesSeleccionados.length > 0 && (
+                          <div className="row">
+                            <div className="col-md-6">
+                              <div className="mb-3">
+                                <label className="form-label fw-bold">Monto mensualidad</label>
+                                <input
+                                  type="number"
+                                  className="form-control"
+                                  value={pagoCuota || calcularMontoMesesSeleccionados()}
+                                  onChange={(e) => setPagoCuota(e.target.value)}
+                                  placeholder="100"
+                                />
+                              </div>
+                              <div className="mb-3">
+                                <label className="form-label fw-bold">Forma de pago</label>
+                                <select
+                                  className="form-select"
+                                  value={formaPago}
+                                  onChange={(e) => setFormaPago(e.target.value)}
+                                >
+                                  <option value="Efectivo">Efectivo</option>
+                                  <option value="Transferencia">Transferencia</option>
+                                  <option value="QR">QR</option>
+                                  <option value="Otro">Otro</option>
+                                </select>
+                              </div>
+                              <div className="mb-3">
+                                <label className="form-label fw-bold">NIT/CI del pagador</label>
+                                <input
+                                  type="text"
+                                  className="form-control"
+                                  value={nitCi}
+                                  onChange={(e) => setNitCi(e.target.value)}
+                                  placeholder="12341234"
+                                />
+                              </div>
+                            </div>
+                            <div className="col-md-6">
+                              <div className="mb-3">
+                                <label className="form-label fw-bold">Monto material didáctico</label>
+                                <input
+                                  type="number"
+                                  className="form-control"
+                                  value={pagoMaterial}
+                                  onChange={(e) => setPagoMaterial(e.target.value)}
+                                  placeholder="Monto de material"
+                                />
+                              </div>
+                              <div className="mb-3">
+                                <label className="form-label fw-bold">Número de comprobante</label>
+                                <input
+                                  type="text"
+                                  className="form-control"
+                                  value={numeroComprobante}
+                                  onChange={(e) => setNumeroComprobante(e.target.value)}
+                                  placeholder="123123"
+                                />
+                              </div>
+                              <div className="mb-3">
+                                <label className="form-label fw-bold">Observación</label>
+                                <textarea
+                                  className="form-control"
+                                  rows="2"
+                                  value={observacionPago}
+                                  onChange={(e) => setObservacionPago(e.target.value)}
+                                  placeholder="(ninguna observación)"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      
+                      {/* Footer del modal */}
+                      {mesesSeleccionados.length > 0 && (
+                        <div className="modal-footer">
+                          <button 
+                            type="button" 
+                            className="btn btn-secondary" 
+                            onClick={() => setMostrarModalPago(false)}
+                          >
+                            Cancelar
+                          </button>
+                          <button 
+                            className="btn btn-success btn-lg" 
+                            onClick={pagarMesesSeleccionados}
+                            disabled={mesesSeleccionados.length === 0}
+                          >
+                            <i className="fas fa-check me-2"></i>
+                            Confirmar Pago de {mesesSeleccionados.length} Mes{mesesSeleccionados.length > 1 ? 'es' : ''} - Bs {((parseFloat(pagoCuota) || 0) + (parseFloat(pagoMaterial) || 0)).toFixed(2)}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

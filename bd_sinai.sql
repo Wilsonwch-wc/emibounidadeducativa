@@ -825,3 +825,20 @@ COMMIT;
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
 /*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
+
+-- Script de migración para mover meses_beca de compromiso_economico a inscripciones
+-- Ejecutar después de la estructura actual de la base de datos
+
+-- 1. Agregar campo meses_beca a la tabla inscripciones
+ALTER TABLE `inscripciones` ADD COLUMN `meses_beca` varchar(100) DEFAULT NULL AFTER `id_beca`;
+
+-- 2. Migrar datos existentes de compromiso_economico a inscripciones
+UPDATE inscripciones i 
+INNER JOIN compromiso_economico c ON i.id = c.inscripcion_id 
+SET i.meses_beca = c.meses_beca 
+WHERE c.meses_beca IS NOT NULL;
+
+-- 3. Opcional: Eliminar el campo meses_beca de compromiso_economico después de verificar que la migración fue exitosa
+-- ALTER TABLE `compromiso_economico` DROP COLUMN `meses_beca`;
+
+-- Comentario: Descomenta la línea anterior solo después de verificar que todos los datos se migraron correctamente

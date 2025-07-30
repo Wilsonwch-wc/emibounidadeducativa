@@ -971,7 +971,7 @@ app.delete('/api/bloque_curso/:id', async (req, res) => {
 // Crear un compromiso económico
 app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
   try {
-    const { id_estudiante, inscripcion_id, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion } = req.body;
+    const { id_estudiante, inscripcion_id, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion } = req.body;
     
     // Validaciones básicas
     if (!id_estudiante || !inscripcion_id) {
@@ -992,10 +992,20 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
       return res.status(400).json({ ok: false, message: 'Ya existe un compromiso económico para esta inscripción' });
     }
 
+    // Obtener los datos de la inscripción (incluyendo id_beca y meses_beca)
+    const [inscripcion] = await pool.query(
+      'SELECT id_beca, meses_beca FROM inscripciones WHERE id = ?',
+      [inscripcion_id]
+    );
+
+    if (inscripcion.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Inscripción no encontrada' });
+    }
+
     const [result] = await pool.query(
       `INSERT INTO compromiso_economico (id_estudiante, inscripcion_id, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id_estudiante, inscripcion_id, id_beca || null, meses_beca || null, total_cuotas, total_material, total_general, cuotas || 10, descuento_aplicado || 0, observacion || null]
+      [id_estudiante, inscripcion_id, inscripcion[0].id_beca, inscripcion[0].meses_beca, total_cuotas, total_material, total_general, cuotas || 10, descuento_aplicado || 0, observacion || null]
     );
     
     res.json({ ok: true, id: result.insertId, message: 'Compromiso económico registrado correctamente' });
@@ -1019,7 +1029,13 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
 app.get('/api/compromiso-economico/:id_estudiante', async (req, res) => {
   try {
     const { id_estudiante } = req.params;
-    const [rows] = await pool.query('SELECT * FROM compromiso_economico WHERE id_estudiante = ? ORDER BY fecha_creacion DESC LIMIT 1', [id_estudiante]);
+    const [rows] = await pool.query(`
+      SELECT ce.*, i.costo_mensual as costo_mensual_original
+      FROM compromiso_economico ce
+      LEFT JOIN inscripciones i ON ce.inscripcion_id = i.id
+      WHERE ce.id_estudiante = ? 
+      ORDER BY ce.fecha_creacion DESC LIMIT 1
+    `, [id_estudiante]);
     if (rows.length === 0) return res.status(404).json({ ok: false, message: 'Compromiso no encontrado' });
     res.json(rows[0]);
   } catch (error) {
@@ -1033,7 +1049,7 @@ app.get('/api/estudiantes/:id/inscripciones', async (req, res) => {
     const estudianteId = req.params.id;
     const [rows] = await pool.query(`
       SELECT i.*, n.nombre AS nivel_nombre, c.nombre AS curso_nombre, 
-             b.descripcion AS bloque_nombre,
+             b.descripcion AS bloque_nombre, i.meses_beca,
              CASE WHEN ce.id IS NOT NULL THEN 1 ELSE 0 END as tiene_compromiso
       FROM inscripciones i
       LEFT JOIN nivel n ON i.nivel_id = n.id
@@ -2345,6 +2361,7 @@ app.post('/api/inscripciones', authMiddleware, async (req, res) => {
       turno,
       fecha_inscripcion,
       id_beca,
+      meses_beca,
       estado = 'activo'
     } = req.body;
 
@@ -2409,11 +2426,11 @@ app.post('/api/inscripciones', authMiddleware, async (req, res) => {
     const [result] = await pool.query(
       `INSERT INTO inscripciones (
         estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
-        turno, fecha_inscripcion, id_beca, estado
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        turno, fecha_inscripcion, id_beca, meses_beca, estado
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
-        turno, fecha_inscripcion, id_beca, estado
+        turno, fecha_inscripcion, id_beca, meses_beca, estado
       ]
     );
 
@@ -2423,7 +2440,8 @@ app.post('/api/inscripciones', authMiddleware, async (req, res) => {
     const [inscripcionCreada] = await pool.query(`
       SELECT i.*, e.nombre, e.apellido_paterno, e.apellido_materno,
              n.nombre as nivel_nombre, c.nombre as curso_nombre, 
-             b.descripcion as bloque_nombre, bc.descripcion as beca_descripcion
+             b.descripcion as bloque_nombre, bc.descripcion as beca_descripcion,
+             i.meses_beca
       FROM inscripciones i
       JOIN estudiantes e ON i.estudiante_id = e.id
       LEFT JOIN nivel n ON i.nivel_id = n.id

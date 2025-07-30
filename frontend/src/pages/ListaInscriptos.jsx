@@ -1,11 +1,19 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import WhatsAppPDFSender from '../components/WhatsAppPDFSender';
 import NotificationModal from '../components/NotificationModal';
 import { useNotification } from '../hooks/useNotification';
+import AuthService from '../services/authService';
 
 function ListaInscriptos() {
+  // Meses disponibles para becas (febrero a noviembre)
+  const mesesDisponibles = [
+    'febrero', 'marzo', 'abril', 'mayo', 'junio',
+    'julio', 'agosto', 'septiembre', 'octubre', 'noviembre'
+  ];
+
   const [inscriptos, setInscriptos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -34,8 +42,26 @@ function ListaInscriptos() {
     bloque_id: '',
     turno: '',
     fecha_inscripcion: '',
-    id_beca: ''
+    id_beca: '',
+    meses_beca: []
   });
+
+  // Estado para el cálculo previo
+  const [calculoPrevio, setCalculoPrevio] = useState({
+    precioNivel: 0,
+    cuotaMensual: 0,
+    mesesConDescuento: [],
+    mesesSinDescuento: [],
+    totalConDescuento: 0,
+    totalSinDescuento: 0,
+    totalCuotas: 0,
+    materialDidactico: 400,
+    totalGeneral: 0
+  });
+
+  // Estados para el menú hamburguesa
+  const [menuHamburguesaVisible, setMenuHamburguesaVisible] = useState(false);
+  const [userInfo, setUserInfo] = useState(null);
 
   // Estado inicial actualizado - Solo datos generales del estudiante
   const [formData, setFormData] = useState({
@@ -83,6 +109,10 @@ function ListaInscriptos() {
   const { notification, showSuccess, showError, hideNotification } = useNotification();
 
   useEffect(() => {
+    // Obtener información del usuario para el menú hamburguesa
+    const user = AuthService.getUser();
+    setUserInfo(user);
+    
     cargarInscriptos();
   }, []);
 
@@ -102,6 +132,13 @@ function ListaInscriptos() {
       setMostrarSugerencias(false);
     }
   }, [busquedaEstudiante, inscriptos]);
+
+  // Calcular previo cuando cambien los datos relevantes
+  useEffect(() => {
+    if (formPreinscripcion.nivel_id || formPreinscripcion.id_beca || formPreinscripcion.meses_beca.length > 0) {
+      calcularPrevio();
+    }
+  }, [formPreinscripcion.nivel_id, formPreinscripcion.id_beca, formPreinscripcion.meses_beca]);
 
   const cargarInscriptos = async () => {
     try {
@@ -128,14 +165,38 @@ function ListaInscriptos() {
 
 
 
-  // Cargar becas al inicio
+  // Cargar becas y niveles al inicio
   useEffect(() => {
     const token = localStorage.getItem('token');
+    
+    // Cargar becas
     fetch(`http://${window.location.hostname}:3001/api/becas`, {
       headers: {
         'Authorization': `Bearer ${token}`
       }
-    }).then(res => res.json()).then(setBecas);
+    })
+      .then(res => res.json())
+      .then(setBecas)
+      .catch(error => {
+        console.error('Error cargando becas:', error);
+        setBecas([]);
+      });
+    
+    // Cargar niveles
+    fetch(`http://${window.location.hostname}:3001/api/niveles`, {
+      headers: {
+        'Authorization': `Bearer ${token}`
+      }
+    })
+      .then(res => res.json())
+      .then(data => {
+        console.log('Niveles cargados:', data);
+        setNiveles(data);
+      })
+      .catch(error => {
+        console.error('Error cargando niveles:', error);
+        setNiveles([]);
+      });
   }, []);
 
   // Cargar cursos cuando cambia el nivel en preinscripción
@@ -149,7 +210,9 @@ function ListaInscriptos() {
       })
         .then(res => res.json())
         .then(cursosData => {
+          console.log('Cursos cargados:', cursosData);
           const cursosFiltrados = cursosData.filter(c => c.nivel_id == formPreinscripcion.nivel_id);
+          console.log('Cursos filtrados para nivel', formPreinscripcion.nivel_id, ':', cursosFiltrados);
           setCursos(cursosFiltrados);
           // Limpiar curso y bloque seleccionados
           setFormPreinscripcion(prev => ({
@@ -157,6 +220,10 @@ function ListaInscriptos() {
             curso_id: '',
             bloque_id: ''
           }));
+        })
+        .catch(error => {
+          console.error('Error cargando cursos:', error);
+          setCursos([]);
         });
     } else {
       setCursos([]);
@@ -179,7 +246,9 @@ function ListaInscriptos() {
       })
         .then(res => res.json())
         .then(data => {
+          console.log('Bloque_curso cargados:', data);
           const bloquesIds = data.filter(bc => bc.curso_id == formPreinscripcion.curso_id).map(bc => bc.bloque_id);
+          console.log('IDs de bloques para curso', formPreinscripcion.curso_id, ':', bloquesIds);
           fetch(`http://${window.location.hostname}:3001/api/bloques-generales`, {
             headers: {
               'Authorization': `Bearer ${token}`
@@ -187,14 +256,24 @@ function ListaInscriptos() {
           })
             .then(res => res.json())
             .then(bloquesAll => {
+              console.log('Todos los bloques:', bloquesAll);
               const filteredBloques = bloquesAll.filter(b => bloquesIds.includes(b.id));
+              console.log('Bloques filtrados:', filteredBloques);
               setBloques(filteredBloques);
               // Limpiar bloque seleccionado
               setFormPreinscripcion(prev => ({
                 ...prev,
                 bloque_id: ''
               }));
+            })
+            .catch(error => {
+              console.error('Error cargando bloques-generales:', error);
+              setBloques([]);
             });
+        })
+        .catch(error => {
+          console.error('Error cargando bloque_curso:', error);
+          setBloques([]);
         });
     } else {
       setBloques([]);
@@ -404,7 +483,8 @@ function ListaInscriptos() {
       bloque_id: '',
       turno: '',
       fecha_inscripcion: new Date().toISOString().split('T')[0],
-      id_beca: ''
+      id_beca: '',
+      meses_beca: []
     });
   };
 
@@ -430,9 +510,93 @@ function ListaInscriptos() {
   };
 
   const handleChangePreinscripcion = (e) => {
-    setFormPreinscripcion({
-      ...formPreinscripcion,
-      [e.target.name]: e.target.value
+    const { name, value } = e.target;
+    setFormPreinscripcion(prev => {
+      const newForm = { ...prev, [name]: value };
+      
+      // Si se cambia la beca, limpiar los meses seleccionados
+      if (newForm.id_beca !== prev.id_beca) {
+        newForm.meses_beca = [];
+      }
+      
+      return newForm;
+    });
+  };
+
+  const handleMesesBecaChange = (mes) => {
+    setFormPreinscripcion(prev => {
+      const mesesActuales = [...prev.meses_beca];
+      if (mesesActuales.includes(mes)) {
+        // Remover mes si ya está seleccionado
+        return { ...prev, meses_beca: mesesActuales.filter(m => m !== mes) };
+      } else {
+        // Agregar mes si no está seleccionado
+        return { ...prev, meses_beca: [...mesesActuales, mes] };
+      }
+    });
+  };
+
+  const seleccionarTodosLosMeses = () => {
+    setFormPreinscripcion(prev => ({
+      ...prev,
+      meses_beca: [...mesesDisponibles]
+    }));
+  };
+
+  const limpiarSeleccionMeses = () => {
+    setFormPreinscripcion(prev => ({
+      ...prev,
+      meses_beca: []
+    }));
+  };
+
+  // Función para calcular el previo del compromiso
+  const calcularPrevio = () => {
+    const nivelSeleccionado = niveles.find(n => n.id == formPreinscripcion.nivel_id);
+    const becaSeleccionada = becas.find(b => b.id == formPreinscripcion.id_beca);
+    
+    if (!nivelSeleccionado) {
+      setCalculoPrevio({
+        precioNivel: 0,
+        cuotaMensual: 0,
+        mesesConDescuento: [],
+        mesesSinDescuento: [],
+        totalConDescuento: 0,
+        totalSinDescuento: 0,
+        totalCuotas: 0,
+        materialDidactico: 400,
+        totalGeneral: 0
+      });
+      return;
+    }
+
+    const precioNivel = Number(nivelSeleccionado.precio);
+    const cuotaMensual = precioNivel / 10; // Dividir en 10 cuotas
+    const descuentoPorcentaje = becaSeleccionada ? Number(becaSeleccionada.descuento) / 100 : 0;
+    
+    // Meses disponibles (febrero a noviembre)
+    const todosLosMeses = mesesDisponibles;
+    
+    // Separar meses con y sin descuento
+    const mesesConDescuento = formPreinscripcion.meses_beca.filter(mes => todosLosMeses.includes(mes));
+    const mesesSinDescuento = todosLosMeses.filter(mes => !formPreinscripcion.meses_beca.includes(mes));
+    
+    // Calcular totales
+    const totalConDescuento = mesesConDescuento.length * (cuotaMensual * (1 - descuentoPorcentaje));
+    const totalSinDescuento = mesesSinDescuento.length * cuotaMensual;
+    const totalCuotas = totalConDescuento + totalSinDescuento;
+    const totalGeneral = totalCuotas + 400; // 400 es el material didáctico
+
+    setCalculoPrevio({
+      precioNivel,
+      cuotaMensual,
+      mesesConDescuento,
+      mesesSinDescuento,
+      totalConDescuento,
+      totalSinDescuento,
+      totalCuotas,
+      materialDidactico: 400,
+      totalGeneral
     });
   };
 
@@ -466,6 +630,7 @@ function ListaInscriptos() {
           turno: formPreinscripcion.turno,
           fecha_inscripcion: formPreinscripcion.fecha_inscripcion,
           id_beca: formPreinscripcion.id_beca || null,
+          meses_beca: formPreinscripcion.meses_beca.length > 0 ? formPreinscripcion.meses_beca.join(',') : null,
           estado: 'activo'
         })
       });
@@ -745,6 +910,16 @@ function ListaInscriptos() {
     setPdfBlob(null);
   };
 
+  // Funciones para el menú hamburguesa
+  const cerrarMenuHamburguesa = () => {
+    setMenuHamburguesaVisible(false);
+  };
+
+  const handleLogout = () => {
+    AuthService.logout();
+    window.location.href = '/login';
+  };
+
   if (loading) {
     return (
       <div className="container py-4">
@@ -758,18 +933,35 @@ function ListaInscriptos() {
 
   return (
     <div className="container py-4">
-      <div className="d-flex justify-content-between align-items-center mb-4">
-        <h2>Estudiantes</h2>
-        <div>
-          <button className="btn btn-primary me-2" onClick={() => abrirModal()}>
-            <i className="fas fa-plus mr-2"></i> Nuevo Estudiante
+      {/* Header con título y botón hamburguesa */}
+      <div className="mb-4">
+        <div className="d-flex justify-content-between align-items-center mb-3">
+          <h2 className="mb-0">Estudiantes</h2>
+          <button 
+            className="btn btn-outline-primary d-md-none"
+            onClick={() => setMenuHamburguesaVisible(true)}
+            style={{ 
+              border: 'none', 
+              background: 'transparent',
+              fontSize: '1.5rem',
+              padding: '0.5rem'
+            }}
+          >
+            <i className="fas fa-bars"></i>
           </button>
-          <button className="btn btn-success me-2" onClick={abrirModalPreinscripcion}>
-            <i className="fas fa-user-plus mr-2"></i> Preinscripción
+        </div>
+        
+        {/* Botones de acción */}
+        <div className="d-flex flex-column flex-md-row gap-2">
+          <button className="btn btn-primary" onClick={() => abrirModal()}>
+            <i className="fas fa-plus me-2"></i> Nuevo Estudiante
           </button>
-          <a href="/reportes" className="btn btn-secondary">
+          <button className="btn btn-success" onClick={abrirModalPreinscripcion}>
+            <i className="fas fa-user-plus me-2"></i> Preinscripción
+          </button>
+          <Link to="/reportes" className="btn btn-secondary">
             <i className="fas fa-chart-bar me-2"></i> Reportes
-          </a>
+          </Link>
         </div>
       </div>
 
@@ -802,8 +994,8 @@ function ListaInscriptos() {
                   </tr>
                 </thead>
                 <tbody>
-                  {inscriptos.map((inscripto) => (
-                    <tr key={inscripto.id}>
+                  {inscriptos.map((inscripto, index) => (
+                    <tr key={`inscripto-${inscripto.id}-${index}`}>
                       <td>{inscripto.codigo_estudiante}</td>
                       <td>{inscripto.nombre}</td>
                       <td>{inscripto.apellido_paterno}</td>
@@ -1318,7 +1510,7 @@ function ListaInscriptos() {
       {/* Modal de Preinscripción */}
       {showPreinscripcionModal && (
         <div className="modal fade show" style={{ display: 'block' }} tabIndex="-1">
-          <div className="modal-dialog modal-lg">
+          <div className="modal-dialog modal-xl">
             <div className="modal-content">
               <div className="modal-header">
                 <h5 className="modal-title">
@@ -1357,9 +1549,9 @@ function ListaInscriptos() {
                       )}
                       {mostrarSugerencias && sugerenciasEstudiantes.length > 0 && (
                         <div className="position-absolute w-100 bg-white border rounded-bottom shadow-sm" style={{ zIndex: 1000, maxHeight: '200px', overflowY: 'auto' }}>
-                          {sugerenciasEstudiantes.map(estudiante => (
+                          {sugerenciasEstudiantes.map((estudiante, index) => (
                             <div
-                              key={estudiante.id}
+                              key={`sugerencia-${estudiante.id}-${index}`}
                               className="p-2 border-bottom cursor-pointer hover-bg-light"
                               style={{ cursor: 'pointer' }}
                               onClick={() => seleccionarEstudiante(estudiante)}
@@ -1415,8 +1607,8 @@ function ListaInscriptos() {
                             required
                           >
                             <option value="">Seleccione nivel</option>
-                            {niveles.map(nivel => (
-                              <option key={nivel.id} value={nivel.id}>{nivel.nombre}</option>
+                            {niveles.map((nivel, index) => (
+                              <option key={`nivel-${nivel.id}-${index}`} value={nivel.id}>{nivel.nombre}</option>
                             ))}
                           </select>
                         </div>
@@ -1433,8 +1625,8 @@ function ListaInscriptos() {
                             disabled={!formPreinscripcion.nivel_id}
                           >
                             <option value="">Seleccione curso</option>
-                            {cursos.filter(curso => curso.nivel_id == formPreinscripcion.nivel_id).map(curso => (
-                              <option key={curso.id} value={curso.id}>{curso.nombre}</option>
+                            {cursos.filter(curso => curso.nivel_id == formPreinscripcion.nivel_id).map((curso, index) => (
+                              <option key={`curso-${curso.id}-${index}`} value={curso.id}>{curso.nombre}</option>
                             ))}
                           </select>
                         </div>
@@ -1451,8 +1643,8 @@ function ListaInscriptos() {
                             disabled={!formPreinscripcion.curso_id}
                           >
                             <option value="">Seleccione bloque</option>
-                            {bloques.map(bloque => (
-                              <option key={bloque.id} value={bloque.id}>{bloque.descripcion}</option>
+                            {bloques.map((bloque, index) => (
+                              <option key={`bloque-${bloque.id}-${index}`} value={bloque.id}>{bloque.descripcion}</option>
                             ))}
                           </select>
                         </div>
@@ -1495,10 +1687,172 @@ function ListaInscriptos() {
                             onChange={handleChangePreinscripcion}
                           >
                             <option value="">Sin beca</option>
-                            {becas.map(b => (
-                              <option key={b.id} value={b.id}>{b.descripcion} ({b.descuento}%)</option>
+                            {becas.map((b, index) => (
+                              <option key={`beca-${b.id}-${index}`} value={b.id}>{b.descripcion} ({b.descuento}%)</option>
                             ))}
                           </select>
+                        </div>
+
+                        {/* Meses de Beca - Solo mostrar si hay beca seleccionada */}
+                        {formPreinscripcion.id_beca && (
+                          <div className="col-12 mb-3">
+                            <label className="form-label">
+                              <i className="fas fa-calendar-alt me-2"></i>
+                              Meses en los que se aplicará la beca
+                            </label>
+                            
+                            {/* Botones de selección rápida */}
+                            <div className="mb-3">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-primary me-2"
+                                onClick={seleccionarTodosLosMeses}
+                                title="Seleccionar todos los meses disponibles"
+                              >
+                                <i className="fas fa-check-double me-1"></i>
+                                Seleccionar todos
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-secondary"
+                                onClick={limpiarSeleccionMeses}
+                                title="Limpiar selección de meses"
+                              >
+                                <i className="fas fa-times me-1"></i>
+                                Limpiar selección
+                              </button>
+                            </div>
+                            
+                            <div className="row">
+                              {mesesDisponibles.map((mes) => (
+                                <div key={mes} className="col-md-3 col-sm-4 col-6 mb-2">
+                                  <div className="form-check">
+                                    <input
+                                      className="form-check-input"
+                                      type="checkbox"
+                                      id={`mes-${mes}`}
+                                      checked={formPreinscripcion.meses_beca.includes(mes)}
+                                      onChange={() => handleMesesBecaChange(mes)}
+                                    />
+                                    <label className="form-check-label" htmlFor={`mes-${mes}`}>
+                                      {mes.charAt(0).toUpperCase() + mes.slice(1)}
+                                    </label>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                            {formPreinscripcion.meses_beca.length > 0 && (
+                              <div className="alert alert-info mt-2">
+                                <i className="fas fa-info-circle me-2"></i>
+                                <strong>Meses seleccionados ({formPreinscripcion.meses_beca.length} de {mesesDisponibles.length}):</strong> {formPreinscripcion.meses_beca.map(mes => 
+                                  mes.charAt(0).toUpperCase() + mes.slice(1)
+                                ).join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Panel de Cálculo Previo */}
+                  {(formPreinscripcion.nivel_id || formPreinscripcion.id_beca || formPreinscripcion.meses_beca.length > 0) && (
+                    <div className="mt-4">
+                      <div className="card border-primary">
+                        <div className="card-header bg-primary text-white">
+                          <h6 className="mb-0">
+                            <i className="fas fa-calculator me-2"></i>
+                            Cálculo Previo del Compromiso Económico
+                          </h6>
+                        </div>
+                        <div className="card-body">
+                          <div className="row">
+                            <div className="col-md-6">
+                              <h6 className="text-primary">Información del Nivel</h6>
+                              <table className="table table-sm">
+                                <tbody>
+                                  <tr>
+                                    <td><strong>Precio del nivel:</strong></td>
+                                    <td>Bs {calculoPrevio.precioNivel.toFixed(2)}</td>
+                                  </tr>
+                                  <tr>
+                                    <td><strong>Cuota mensual base:</strong></td>
+                                    <td>Bs {calculoPrevio.cuotaMensual.toFixed(2)}</td>
+                                  </tr>
+                                  <tr>
+                                    <td><strong>Material didáctico:</strong></td>
+                                    <td>Bs {calculoPrevio.materialDidactico.toFixed(2)}</td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                            </div>
+                            <div className="col-md-6">
+                              <h6 className="text-success">Desglose de Cuotas</h6>
+                              <table className="table table-sm">
+                                <tbody>
+                                  <tr>
+                                    <td><strong>Meses con descuento:</strong></td>
+                                    <td>{calculoPrevio.mesesConDescuento.length} meses</td>
+                                  </tr>
+                                  <tr className="table-success">
+                                    <td><strong>Subtotal con descuento:</strong></td>
+                                    <td>Bs {calculoPrevio.totalConDescuento.toFixed(2)}</td>
+                                  </tr>
+                                  <tr>
+                                    <td><strong>Meses sin descuento:</strong></td>
+                                    <td>{calculoPrevio.mesesSinDescuento.length} meses</td>
+                                  </tr>
+                                  <tr className="table-secondary">
+                                    <td><strong>Subtotal sin descuento:</strong></td>
+                                    <td>Bs {calculoPrevio.totalSinDescuento.toFixed(2)}</td>
+                                  </tr>
+                                  <tr className="table-info">
+                                    <td><strong>Total cuotas:</strong></td>
+                                    <td>Bs {calculoPrevio.totalCuotas.toFixed(2)}</td>
+                                  </tr>
+                                  <tr className="table-warning">
+                                    <td><strong>Total general:</strong></td>
+                                    <td><strong>Bs {calculoPrevio.totalGeneral.toFixed(2)}</strong></td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                          
+                          {/* Detalle de meses */}
+                          {formPreinscripcion.meses_beca.length > 0 && (
+                            <div className="mt-3">
+                              <h6 className="text-info">Detalle por Mes</h6>
+                              <div className="row">
+                                <div className="col-md-6">
+                                  <div className="alert alert-success">
+                                    <strong>Meses con descuento ({calculoPrevio.mesesConDescuento.length}):</strong>
+                                    <br />
+                                    {calculoPrevio.mesesConDescuento.map(mes => 
+                                      mes.charAt(0).toUpperCase() + mes.slice(1)
+                                    ).join(', ')}
+                                    <br />
+                                    <small>Precio por mes: Bs {(calculoPrevio.cuotaMensual * (1 - (becas.find(b => b.id == formPreinscripcion.id_beca)?.descuento || 0) / 100)).toFixed(2)}</small>
+                                    <br />
+                                    <strong>Subtotal: Bs {calculoPrevio.totalConDescuento.toFixed(2)}</strong>
+                                  </div>
+                                </div>
+                                <div className="col-md-6">
+                                  <div className="alert alert-secondary">
+                                    <strong>Meses sin descuento ({calculoPrevio.mesesSinDescuento.length}):</strong>
+                                    <br />
+                                    {calculoPrevio.mesesSinDescuento.map(mes => 
+                                      mes.charAt(0).toUpperCase() + mes.slice(1)
+                                    ).join(', ')}
+                                    <br />
+                                    <small>Precio por mes: Bs {calculoPrevio.cuotaMensual.toFixed(2)}</small>
+                                    <br />
+                                    <strong>Subtotal: Bs {calculoPrevio.totalSinDescuento.toFixed(2)}</strong>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1536,6 +1890,301 @@ function ListaInscriptos() {
         message={notification.message}
         onClose={hideNotification}
       />
+
+      {/* Modal del menú hamburguesa */}
+      {menuHamburguesaVisible && (
+        <div className="modal fade show d-block" style={{ background: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
+          <div className="modal-dialog modal-fullscreen-sm-down">
+            <div className="modal-content" style={{ 
+              border: 'none', 
+              borderRadius: '0',
+              height: '100vh',
+              maxHeight: '100vh'
+            }}>
+              <div className="modal-header" style={{ 
+                borderBottom: '1px solid #dee2e6',
+                backgroundColor: '#f8f9fa'
+              }}>
+                <div className="d-flex align-items-center">
+                  <div className="me-3">
+                    <i className="fas fa-user-circle text-primary" style={{ fontSize: '2rem' }}></i>
+                  </div>
+                  <div>
+                    <h6 className="mb-0">{userInfo?.nombre || 'Usuario'}</h6>
+                    <small className="text-muted">{userInfo?.rol || 'Rol'}</small>
+                  </div>
+                </div>
+                <button 
+                  type="button" 
+                  className="btn-close" 
+                  onClick={cerrarMenuHamburguesa}
+                ></button>
+              </div>
+              
+              <div className="modal-body p-0">
+                <div className="list-group list-group-flush">
+                  <Link 
+                    to="/" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-home me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Dashboard</span>
+                  </Link>
+
+                  <Link 
+                    to="/usuarios" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-users me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Usuarios</span>
+                  </Link>
+
+                  <Link 
+                    to="/estudiantes" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-list me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Estudiantes</span>
+                  </Link>
+
+                  <Link 
+                    to="/becas" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-gift me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Becas</span>
+                  </Link>
+
+                  <Link 
+                    to="/compromiso" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-file-invoice-dollar me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Compromiso Económico</span>
+                  </Link>
+
+                  <Link 
+                    to="/academia" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-graduation-cap me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Academia</span>
+                  </Link>
+
+                  <Link 
+                    to="/almacenes" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-warehouse me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Almacenes</span>
+                  </Link>
+
+                  <Link 
+                    to="/productos" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-boxes me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Productos</span>
+                  </Link>
+
+                  <Link 
+                    to="/tienda" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-store me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Tienda</span>
+                  </Link>
+
+                  <Link 
+                    to="/compras-administradora" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-shopping-cart me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Compras Administradora</span>
+                  </Link>
+
+                  <Link 
+                    to="/inventario-almacen" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-boxes me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Inventario de Almacén</span>
+                  </Link>
+
+                  <Link 
+                    to="/reporte-ventas" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Reporte de Ventas</span>
+                  </Link>
+
+                  <Link 
+                    to="/resumen-ganancias-perdidas" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-chart-line me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Ganancias y Pérdidas</span>
+                  </Link>
+
+                  <Link 
+                    to="/ingresos-academicos" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-university me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Ingresos Académicos</span>
+                  </Link>
+
+                  <Link 
+                    to="/movimientos-gastos" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-exchange-alt me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Movimientos y Gastos</span>
+                  </Link>
+
+                  <Link 
+                    to="/reportes" 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={cerrarMenuHamburguesa}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem'
+                    }}
+                  >
+                    <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
+                    <span>Reportes Tradicionales</span>
+                  </Link>
+
+                  <button 
+                    className="list-group-item list-group-item-action d-flex align-items-center"
+                    onClick={handleLogout}
+                    style={{ 
+                      padding: '15px 20px', 
+                      border: 'none', 
+                      borderBottom: '1px solid #dee2e6',
+                      fontSize: '1rem',
+                      background: 'none',
+                      width: '100%',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <i className="fas fa-sign-out-alt me-3 text-danger" style={{ width: '20px' }}></i>
+                    <span>Cerrar Sesión</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
