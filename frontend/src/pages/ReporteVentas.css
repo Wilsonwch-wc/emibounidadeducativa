@@ -469,3 +469,76 @@
     max-height: 150px;
   }
 }
+
+/* Estilos para productos expandibles */
+.btn-expandir-productos {
+  background: none;
+  border: none;
+  color: #667eea;
+  cursor: pointer;
+  padding: 0.25rem;
+  margin-left: 0.5rem;
+  border-radius: 3px;
+  transition: all 0.2s ease;
+}
+
+.btn-expandir-productos:hover {
+  background: rgba(102, 126, 234, 0.1);
+  transform: scale(1.1);
+}
+
+.fila-producto-detalle {
+  background: #f8f9fa !important;
+  border-left: 3px solid #667eea;
+}
+
+.fila-producto-detalle td {
+  padding: 0.5rem 1rem;
+  font-size: 0.9rem;
+}
+
+.producto-detalle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.indentacion {
+  width: 20px;
+  height: 1px;
+  background: #667eea;
+}
+
+.subtotal-producto {
+  color: #28a745;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.precio-unitario {
+  color: #6c757d;
+  font-weight: 500;
+  font-size: 0.9rem;
+}
+
+.cantidad-producto {
+  font-weight: 600;
+  color: #495057;
+  text-align: center;
+}
+
+/* Animación para expandir/contraer */
+.fila-producto-detalle {
+  animation: slideDown 0.3s ease-out;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

@@ -971,31 +971,31 @@ app.delete('/api/bloque_curso/:id', async (req, res) => {
 // Crear un compromiso económico
 app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
   try {
-    const { id_estudiante, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion } = req.body;
+    const { id_estudiante, inscripcion_id, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion } = req.body;
     
     // Validaciones básicas
-    if (!id_estudiante) {
-      return res.status(400).json({ ok: false, message: 'El ID del estudiante es obligatorio' });
+    if (!id_estudiante || !inscripcion_id) {
+      return res.status(400).json({ ok: false, message: 'El ID del estudiante y la inscripción son obligatorios' });
     }
     
     if (!total_cuotas || !total_material || !total_general) {
       return res.status(400).json({ ok: false, message: 'Los montos son obligatorios' });
     }
 
-    // Verificar si ya existe un compromiso para este estudiante
+    // Verificar si ya existe un compromiso para esta inscripción específica
     const [existingCompromiso] = await pool.query(
-      'SELECT id FROM compromiso_economico WHERE id_estudiante = ?',
-      [id_estudiante]
+      'SELECT id FROM compromiso_economico WHERE inscripcion_id = ?',
+      [inscripcion_id]
     );
     
     if (existingCompromiso.length > 0) {
-      return res.status(400).json({ ok: false, message: 'Ya existe un compromiso económico para este estudiante' });
+      return res.status(400).json({ ok: false, message: 'Ya existe un compromiso económico para esta inscripción' });
     }
 
     const [result] = await pool.query(
-      `INSERT INTO compromiso_economico (id_estudiante, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id_estudiante, id_beca || null, meses_beca || null, total_cuotas, total_material, total_general, cuotas || 10, descuento_aplicado || 0, observacion || null]
+      `INSERT INTO compromiso_economico (id_estudiante, inscripcion_id, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id_estudiante, inscripcion_id, id_beca || null, meses_beca || null, total_cuotas, total_material, total_general, cuotas || 10, descuento_aplicado || 0, observacion || null]
     );
     
     res.json({ ok: true, id: result.insertId, message: 'Compromiso económico registrado correctamente' });
@@ -1004,11 +1004,11 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
     
     // Manejo específico de errores
     if (error.code === 'ER_NO_REFERENCED_ROW_2') {
-      return res.status(400).json({ ok: false, message: 'El estudiante o la beca especificada no existe' });
+      return res.status(400).json({ ok: false, message: 'El estudiante, la inscripción o la beca especificada no existe' });
     }
     
     if (error.code === 'ER_DUP_ENTRY') {
-      return res.status(400).json({ ok: false, message: 'Ya existe un compromiso para este estudiante' });
+      return res.status(400).json({ ok: false, message: 'Ya existe un compromiso para esta inscripción' });
     }
     
     res.status(500).json({ ok: false, message: 'Error interno del servidor al crear compromiso', error: error.message });
@@ -1022,6 +1022,55 @@ app.get('/api/compromiso-economico/:id_estudiante', async (req, res) => {
     const [rows] = await pool.query('SELECT * FROM compromiso_economico WHERE id_estudiante = ? ORDER BY fecha_creacion DESC LIMIT 1', [id_estudiante]);
     if (rows.length === 0) return res.status(404).json({ ok: false, message: 'Compromiso no encontrado' });
     res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener compromiso', error: error.message });
+  }
+});
+
+// Obtener todas las inscripciones de un estudiante
+app.get('/api/estudiantes/:id/inscripciones', async (req, res) => {
+  try {
+    const estudianteId = req.params.id;
+    const [rows] = await pool.query(`
+      SELECT i.*, n.nombre AS nivel_nombre, c.nombre AS curso_nombre, 
+             b.descripcion AS bloque_nombre,
+             CASE WHEN ce.id IS NOT NULL THEN 1 ELSE 0 END as tiene_compromiso
+      FROM inscripciones i
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      LEFT JOIN compromiso_economico ce ON i.id = ce.inscripcion_id
+      WHERE i.estudiante_id = ?
+      ORDER BY i.fecha_inscripcion DESC
+    `, [estudianteId]);
+    
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener inscripciones', error: error.message });
+  }
+});
+
+// Obtener compromiso por inscripción específica
+app.get('/api/compromiso-economico/inscripcion/:inscripcion_id', async (req, res) => {
+  try {
+    const { inscripcion_id } = req.params;
+    const [rows] = await pool.query(`
+      SELECT ce.*, i.nivel_id, i.curso_id, i.bloque_id, i.turno,
+             n.nombre as nivel_nombre, c.nombre as curso_nombre,
+             b.descripcion as bloque_nombre
+      FROM compromiso_economico ce
+      LEFT JOIN inscripciones i ON ce.inscripcion_id = i.id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      WHERE ce.inscripcion_id = ?
+    `, [inscripcion_id]);
+    
+    if (rows.length === 0) {
+      return res.json({ ok: true, compromiso: null });
+    }
+    
+    res.json({ ok: true, compromiso: rows[0] });
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al obtener compromiso', error: error.message });
   }
@@ -1655,14 +1704,13 @@ app.get('/api/ventas', authMiddleware, async (req, res) => {
   try {
     const { usuario_id, almacen_id, producto_id, cliente, fecha_inicio, fecha_fin, forma_pago, estudiante_filtro, estudiante_id, page = 1, limit = 15 } = req.query;
     let query = `SELECT v.*, u.nombre_completo as usuario_nombre, p.nombre as producto_nombre, p.imagen as imagen, a.nombre as almacen_nombre,
-                 CONCAT(e.nombre, ' ', e.apellido_paterno, ' ', e.apellido_materno) as estudiante_nombre, e.ci_estudiante, i.codigo_estudiante,
+                 CONCAT(e.nombre, ' ', e.apellido_paterno, ' ', e.apellido_materno) as estudiante_nombre, e.ci_estudiante, e.codigo_estudiante,
                  (v.precio_venta * v.cantidad) as subtotal
                  FROM ventas v
                  LEFT JOIN usuarios u ON v.usuario_id = u.id
                  LEFT JOIN productos p ON v.producto_id = p.id
                  LEFT JOIN almacenes a ON v.almacen_id = a.id
                  LEFT JOIN estudiantes e ON v.estudiante_id = e.id
-                 LEFT JOIN inscripciones i ON e.id = i.estudiante_id
                  WHERE 1=1`;
     const params = [];
     
@@ -1908,6 +1956,22 @@ app.get('/api/estudiantes', authMiddleware, async (req, res) => {
     res.json(rows);
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al obtener estudiantes', error: error.message });
+  }
+});
+
+// Listar estudiantes para la tienda (sin duplicados por inscripciones)
+app.get('/api/estudiantes-tienda', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT DISTINCT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+             e.ci_estudiante, e.codigo_estudiante, e.estado
+      FROM estudiantes e
+      WHERE e.estado = 'activo'
+      ORDER BY e.nombre, e.apellido_paterno
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener estudiantes para tienda', error: error.message });
   }
 });
 

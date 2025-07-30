@@ -2,7 +2,7 @@ import React from 'react';
 import NotificationModal from './NotificationModal';
 import { useNotification } from '../hooks/useNotification';
 
-function CompromisoModal({ isOpen, onClose, form, becas }) {
+function CompromisoModal({ isOpen, onClose, form, becas, inscripcion }) {
   const { notification, showSuccess, showError, hideNotification } = useNotification();
   const [mesesBeca, setMesesBeca] = React.useState([]);
   const mesesDisponibles = [
@@ -19,6 +19,11 @@ function CompromisoModal({ isOpen, onClose, form, becas }) {
 
   // Función para registrar el compromiso económico
   const registrarCompromiso = async () => {
+    if (!inscripcion) {
+      showError('No hay inscripción seleccionada');
+      return;
+    }
+
     const beca = getBecaEstudiante(form.id_beca);
     const descuentoPorc = beca ? Number(beca.descuento) : 0;
     const precioNivel = Number(form.costo_mensual) || 0; // ahora es el total
@@ -35,6 +40,7 @@ function CompromisoModal({ isOpen, onClose, form, becas }) {
         },
         body: JSON.stringify({
           id_estudiante: form.id,
+          inscripcion_id: inscripcion.id,
           id_beca: form.id_beca || null,
           meses_beca: mesesBeca.join(','),
           total_cuotas: montoConDescuento,
@@ -74,6 +80,13 @@ function CompromisoModal({ isOpen, onClose, form, becas }) {
               <div className="card mb-3">
                 <div className="card-header bg-primary text-white">Datos del Estudiante</div>
                 <div className="card-body row g-3">
+                  {inscripcion && (
+                    <div className="col-12 mb-3">
+                      <div className="alert alert-info">
+                        <strong>Inscripción seleccionada:</strong> {inscripcion.nivel_nombre} - {inscripcion.curso_nombre} - {inscripcion.bloque_nombre}
+                      </div>
+                    </div>
+                  )}
                   <div className="col-md-6">
                     <label className="form-label">Nombre</label>
                     <input type="text" className="form-control" value={form.nombre} readOnly />

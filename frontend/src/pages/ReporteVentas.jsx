@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { Link } from 'react-router-dom';
 import AuthService from '../services/authService';
 import './ReporteVentas.css';
 
@@ -28,12 +29,20 @@ function ReporteVentas() {
     hasNextPage: false,
     hasPrevPage: false
   });
+  const [productosExpandidos, setProductosExpandidos] = useState({});
   const user = AuthService.getUser();
+  
+  // Estado para el menú hamburguesa móvil
+  const [menuHamburguesaVisible, setMenuHamburguesaVisible] = useState(false);
+  const [userInfo, setUserInfo] = useState(null);
 
   useEffect(() => {
     fetchAlmacenes();
     fetchProductos();
     fetchEstudiantes();
+    // Obtener información del usuario
+    const userData = AuthService.getUser();
+    setUserInfo(userData);
     // eslint-disable-next-line
   }, []);
 
@@ -182,32 +191,34 @@ function ReporteVentas() {
     if (fechaInicio && fechaFin) doc.text(`Periodo: ${fechaInicio} a ${fechaFin}`, 14, 37);
     if (soloSinAsignar) doc.text('Filtro: Solo ventas sin asignar a estudiantes', 14, 43);
     
-    autoTable(doc, {
-      startY: 50,
-      head: [[
-        'Fecha',
-        'Cliente',
-        'Forma de pago',
-        'Producto',
-        'Cantidad',
-        'Total'
-      ]],
-      body: ventas.map(transaccion => [
-        transaccion.fecha ? new Date(transaccion.fecha).toLocaleDateString('es-BO') : '-',
-        transaccion.estudiante_nombre || 'Sin asignar',
-        transaccion.forma_pago || '-',
-        transaccion.productos && transaccion.productos.length > 0 ? transaccion.productos[0].producto_nombre : '-',
-        transaccion.productos ? transaccion.productos.reduce((s, p) => s + parseInt(p.cantidad || 0), 0) : 0,
-        `Bs ${parseFloat(transaccion.total || 0).toFixed(2)}`
-      ]),
+         autoTable(doc, {
+       startY: 50,
+       head: [[
+         'Fecha',
+         'Cliente',
+         'Forma de pago',
+         'Producto',
+         'Cantidad',
+         'Precio Unit.',
+         'Total'
+       ]],
+             body: ventas.map(transaccion => [
+         transaccion.fecha ? new Date(transaccion.fecha).toLocaleDateString('es-BO') : '-',
+         transaccion.estudiante_nombre || 'Sin asignar',
+         transaccion.forma_pago || '-',
+         transaccion.productos && transaccion.productos.length > 0 ? transaccion.productos[0].producto_nombre : '-',
+         transaccion.productos ? transaccion.productos.reduce((s, p) => s + parseInt(p.cantidad || 0), 0) : 0,
+         transaccion.productos && transaccion.productos.length > 0 ? `Bs ${parseFloat(transaccion.productos[0].precio_venta || 0).toFixed(2)}` : '-',
+         `Bs ${parseFloat(transaccion.total || 0).toFixed(2)}`
+       ]),
       styles: { fontSize: 8 },
       headStyles: { fillColor: [102, 126, 234], textColor: 255, fontStyle: 'bold' },
       margin: { left: 10, right: 10 },
       tableWidth: 190,
       rowPageBreak: 'avoid',
-      foot: [[
-        '', '', '', 'Total:', `${totalCantidad}`, `Bs ${totalVentas.toFixed(2)}`
-      ]]
+             foot: [[
+         '', '', '', 'Total:', `${totalCantidad}`, '', `Bs ${totalVentas.toFixed(2)}`
+       ]]
     });
     doc.save('reporte_ventas.pdf');
   };
@@ -219,11 +230,38 @@ function ReporteVentas() {
     }));
   };
 
+  const toggleProductos = (idx) => {
+    setProductosExpandidos(prev => ({
+      ...prev,
+      [idx]: !prev[idx]
+    }));
+  };
+
+  const cerrarMenuHamburguesa = () => {
+    setMenuHamburguesaVisible(false);
+  };
+
+  const handleLogout = () => {
+    AuthService.logout();
+    window.location.href = '/';
+  };
+
   return (
     <div className="reporte-ventas-root">
       <div className="reporte-ventas-header">
         <div className="header-top">
-          <h2>Reporte de Ventas</h2>
+          {/* Botón hamburguesa para móvil */}
+          <div className="d-flex align-items-center">
+            <button 
+              className="btn btn-outline-secondary d-md-none me-3" 
+              onClick={() => setMenuHamburguesaVisible(true)}
+              title="Menú de navegación"
+              style={{ fontSize: '0.9rem', padding: '8px 12px' }}
+            >
+              <i className="fas fa-bars"></i>
+            </button>
+            <h2 className="mb-0">Reporte de Ventas</h2>
+          </div>
           <button 
             className="btn-exportar" 
             onClick={exportarPDF}
@@ -332,66 +370,151 @@ function ReporteVentas() {
 
       <div className="reporte-ventas-table-container">
         <table className="reporte-ventas-table">
-          <thead>
-            <tr>
-              <th>Fecha</th>
-              <th>Cliente</th>
-              <th>Forma de Pago</th>
-              <th>Producto</th>
-              <th>Cantidad</th>
-              <th>Total</th>
-            </tr>
-          </thead>
+                     <thead>
+             <tr>
+               <th>Fecha</th>
+               <th>Cliente</th>
+               <th>Forma de Pago</th>
+               <th>Producto</th>
+               <th>Cantidad</th>
+               <th>Precio Unit.</th>
+               <th>Total</th>
+             </tr>
+           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={6} className="text-center">Cargando...</td></tr>
-            ) : ventas.length === 0 ? (
-              <tr><td colSpan={6} className="text-center">No hay ventas para mostrar</td></tr>
+                         {loading ? (
+               <tr><td colSpan={7} className="text-center">Cargando...</td></tr>
+             ) : ventas.length === 0 ? (
+               <tr><td colSpan={7} className="text-center">No hay ventas para mostrar</td></tr>
             ) : (
               ventas.map((v, idx) => (
-                <tr key={idx} className={idx % 2 === 0 ? 'fila-par' : 'fila-impar'}>
-                  <td>{v.fecha ? new Date(v.fecha).toLocaleDateString('es-BO') : '-'}</td>
-                  <td>{v.estudiante_nombre ? (
-                    <span className="cliente-nombre">{v.estudiante_nombre}</span>
-                  ) : (
-                    <span className="cliente-sin-asignar">Sin asignar</span>
-                  )}</td>
-                  <td>
-                    <span className={`badge-pago ${v.forma_pago === 'Efectivo' ? 'efectivo' : v.forma_pago === 'QR' ? 'qr' : 'otro'}`}>
-                      {v.forma_pago || 'Sin especificar'}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="producto-info">
-                      {v.productos && v.productos.length > 0 && v.productos[0].imagen ? (
-                        <img 
-                          src={`http://${window.location.hostname}:3001/uploads/${v.productos[0].imagen}`} 
-                          alt={v.productos[0].producto_nombre} 
-                          className="producto-imagen"
-                        />
-                      ) : (
-                        <div className="producto-placeholder">
-                          <i className="fas fa-box"></i>
-                        </div>
-                      )}
-                      <span className="producto-nombre">
-                        {v.productos && v.productos.length > 0 ? v.productos[0].producto_nombre : '-'}
+                <React.Fragment key={idx}>
+                  {/* Fila principal de la transacción */}
+                  <tr className={idx % 2 === 0 ? 'fila-par' : 'fila-impar'}>
+                    <td>{v.fecha ? new Date(v.fecha).toLocaleDateString('es-BO') : '-'}</td>
+                    <td>{v.estudiante_nombre ? (
+                      <span className="cliente-nombre">{v.estudiante_nombre}</span>
+                    ) : (
+                      <span className="cliente-sin-asignar">Sin asignar</span>
+                    )}</td>
+                    <td>
+                      <span className={`badge-pago ${v.forma_pago === 'Efectivo' ? 'efectivo' : v.forma_pago === 'QR' ? 'qr' : 'otro'}`}>
+                        {v.forma_pago || 'Sin especificar'}
                       </span>
-                    </div>
-                  </td>
-                  <td>{v.productos ? v.productos.reduce((s, p) => s + parseInt(p.cantidad || 0), 0) : 0}</td>
-                  <td className="total-venta">Bs {parseFloat(v.total || 0).toFixed(2)}</td>
-                </tr>
+                    </td>
+                    <td>
+                      <div className="producto-info">
+                        {v.productos && v.productos.length > 0 && v.productos[0].imagen ? (
+                          <img 
+                            src={`http://${window.location.hostname}:3001/uploads/${v.productos[0].imagen}`} 
+                            alt={v.productos[0].producto_nombre} 
+                            className="producto-imagen"
+                          />
+                        ) : (
+                          <div className="producto-placeholder">
+                            <i className="fas fa-box"></i>
+                          </div>
+                        )}
+                        <span className="producto-nombre">
+                          {v.productos && v.productos.length > 0 ? (
+                            v.productos.length === 1 ? 
+                              v.productos[0].producto_nombre : 
+                              `${v.productos[0].producto_nombre} + ${v.productos.length - 1} más`
+                          ) : '-'}
+                        </span>
+                        {v.productos && v.productos.length > 1 && (
+                          <button 
+                            className="btn-expandir-productos"
+                            onClick={() => toggleProductos(idx)}
+                            title="Ver todos los productos"
+                          >
+                            <i className="fas fa-chevron-down"></i>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                                         <td>{v.productos ? v.productos.reduce((s, p) => s + parseInt(p.cantidad || 0), 0) : 0}</td>
+                     <td className="precio-unitario">
+                       {v.productos && v.productos.length > 0 ? (
+                         v.productos.length === 1 ? 
+                           `Bs ${parseFloat(v.productos[0].precio_venta || 0).toFixed(2)}` : 
+                           'Varios'
+                       ) : '-'}
+                     </td>
+                     <td className="total-venta">Bs {parseFloat(v.total || 0).toFixed(2)}</td>
+                  </tr>
+                  
+                                     {/* Filas expandibles para productos adicionales */}
+                   {v.productos && v.productos.length > 1 && productosExpandidos[idx] && (
+                     <>
+                       {/* Fila del primer producto cuando está expandido */}
+                       <tr className="fila-producto-detalle">
+                         <td></td>
+                         <td></td>
+                         <td></td>
+                         <td>
+                           <div className="producto-info producto-detalle">
+                             <div className="indentacion"></div>
+                             {v.productos[0].imagen ? (
+                               <img 
+                                 src={`http://${window.location.hostname}:3001/uploads/${v.productos[0].imagen}`} 
+                                 alt={v.productos[0].producto_nombre} 
+                                 className="producto-imagen"
+                               />
+                             ) : (
+                               <div className="producto-placeholder">
+                                 <i className="fas fa-box"></i>
+                               </div>
+                             )}
+                             <span className="producto-nombre">{v.productos[0].producto_nombre}</span>
+                           </div>
+                         </td>
+                         <td className="cantidad-producto">{v.productos[0].cantidad}</td>
+                         <td className="precio-unitario">Bs {parseFloat(v.productos[0].precio_venta || 0).toFixed(2)}</td>
+                         <td className="subtotal-producto">Bs {(parseFloat(v.productos[0].precio_venta || 0) * parseInt(v.productos[0].cantidad || 0)).toFixed(2)}</td>
+                       </tr>
+                                                {/* Filas de productos adicionales */}
+                         {v.productos.slice(1).map((producto, prodIdx) => (
+                           <tr key={`${idx}-${prodIdx}`} className="fila-producto-detalle">
+                             <td></td>
+                             <td></td>
+                             <td></td>
+                             <td>
+                               <div className="producto-info producto-detalle">
+                                 <div className="indentacion"></div>
+                                 {producto.imagen ? (
+                                   <img 
+                                     src={`http://${window.location.hostname}:3001/uploads/${producto.imagen}`} 
+                                     alt={producto.producto_nombre} 
+                                     className="producto-imagen"
+                                   />
+                                 ) : (
+                                   <div className="producto-placeholder">
+                                     <i className="fas fa-box"></i>
+                                   </div>
+                                 )}
+                                 <span className="producto-nombre">{producto.producto_nombre}</span>
+                               </div>
+                             </td>
+                             <td className="cantidad-producto">{producto.cantidad}</td>
+                             <td className="precio-unitario">Bs {parseFloat(producto.precio_venta || 0).toFixed(2)}</td>
+                             <td className="subtotal-producto">Bs {(parseFloat(producto.precio_venta || 0) * parseInt(producto.cantidad || 0)).toFixed(2)}</td>
+                           </tr>
+                         ))}
+                       </>
+                     )}
+                </React.Fragment>
               ))
             )}
           </tbody>
-          <tfoot>
-            <tr>
-              <th colSpan={4} className="text-end">Totales:</th>
-              <th>{totalCantidad}</th>
-              <th className="total-venta">Bs {totalVentas.toFixed(2)}</th>
-            </tr>
-          </tfoot>
+                     <tfoot>
+             <tr>
+               <th colSpan={4} className="text-end">Totales:</th>
+               <th>{totalCantidad}</th>
+               <th></th>
+               <th className="total-venta">Bs {totalVentas.toFixed(2)}</th>
+             </tr>
+           </tfoot>
         </table>
       </div>
 
@@ -419,6 +542,116 @@ function ReporteVentas() {
           </div>
         </div>
       )}
+
+      {/* Modal del Menú Hamburguesa para Dispositivos Móviles */}
+      {menuHamburguesaVisible && (
+        <div className="modal fade show d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
+          <div className="modal-dialog modal-fullscreen-sm-down">
+            <div className="modal-content h-100" style={{ borderRadius: '0', border: 'none' }}>
+              <div className="modal-header bg-dark text-white" style={{ borderBottom: '1px solid #dee2e6' }}>
+                <h5 className="modal-title" style={{ fontSize: '1.2rem', margin: 0 }}>
+                  <i className="fas fa-bars me-2"></i> 
+                  Menú de Navegación
+                </h5>
+                <button 
+                  type="button" 
+                  className="btn-close btn-close-white" 
+                  onClick={cerrarMenuHamburguesa}
+                  aria-label="Cerrar"
+                ></button>
+              </div>
+              
+              <div className="modal-body p-0" style={{ overflowY: 'auto' }}>
+                <div className="p-3">
+                  {/* Información del usuario */}
+                  <div className="card bg-primary text-white mb-3">
+                    <div className="card-body text-center" style={{ padding: '20px' }}>
+                      <i className="fas fa-user-circle fa-3x mb-3"></i>
+                      <h6 className="mb-1">Bienvenido</h6>
+                      <p className="mb-0" style={{ fontSize: '0.9rem', opacity: 0.9 }}>
+                        {userInfo?.nombre || 'Usuario'} {userInfo?.apellido || ''}
+                      </p>
+                      <small style={{ fontSize: '0.8rem', opacity: 0.8 }}>
+                        {userInfo?.rol || 'Usuario'}
+                      </small>
+                    </div>
+                  </div>
+
+                  {/* Opciones de navegación */}
+                  <div className="list-group list-group-flush">
+                    <Link 
+                      to="/" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-home me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Dashboard</span>
+                    </Link>
+
+                    <Link 
+                      to="/tienda" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-store me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Tienda</span>
+                    </Link>
+
+                    <Link 
+                      to="/reporte-ventas" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Reporte de ventas</span>
+                    </Link>
+
+                    {/* Cerrar sesión */}
+                    <button 
+                      className="list-group-item list-group-item-action d-flex align-items-center text-danger"
+                      onClick={() => {
+                        cerrarMenuHamburguesa();
+                        handleLogout();
+                      }}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem',
+                        backgroundColor: 'transparent',
+                        width: '100%',
+                        textAlign: 'left'
+                      }}
+                    >
+                      <i className="fas fa-sign-out-alt me-3" style={{ width: '20px' }}></i>
+                      <span>Cerrar Sesión</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }

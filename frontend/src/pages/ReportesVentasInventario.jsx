@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { authService } from '../services/authService';
+import { Link } from 'react-router-dom';
 import NotificationModal from '../components/NotificationModal';
 import { useNotification } from '../hooks/useNotification';
 import '../styles/Reportes.css';
@@ -25,12 +26,18 @@ function ReportesVentasInventario() {
     forma_pago: ''
   });
 
+  // Estado para el menú hamburguesa móvil
+  const [menuHamburguesaVisible, setMenuHamburguesaVisible] = useState(false);
+  const [userInfo, setUserInfo] = useState(null);
+
   const formasPago = ['efectivo', 'transferencia', 'tarjeta', 'qr'];
-  const userInfo = authService.getUserInfo();
 
   useEffect(() => {
     fetchUsuarios();
     fetchAlmacenes();
+    // Obtener información del usuario
+    const userData = authService.getUser();
+    setUserInfo(userData);
     // Cargar reportes del mes actual por defecto
     const hoy = new Date();
     const primerDia = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
@@ -167,11 +174,31 @@ function ReportesVentasInventario() {
     return almacen ? almacen.nombre : 'N/A';
   };
 
+  const cerrarMenuHamburguesa = () => {
+    setMenuHamburguesaVisible(false);
+  };
+
+  const handleLogout = () => {
+    authService.logout();
+    window.location.href = '/';
+  };
+
   return (
     <div className="container-fluid">
       <div className="page-inner">
         <div className="page-header">
-          <h3 className="fw-bold mb-3">Reportes de Ventas - Sistema de Inventario</h3>
+          {/* Botón hamburguesa para móvil */}
+          <div className="d-flex align-items-center mb-3">
+            <button 
+              className="btn btn-outline-secondary d-md-none me-3" 
+              onClick={() => setMenuHamburguesaVisible(true)}
+              title="Menú de navegación"
+              style={{ fontSize: '0.9rem', padding: '8px 12px' }}
+            >
+              <i className="fas fa-bars"></i>
+            </button>
+            <h3 className="fw-bold mb-0">Reportes de Ventas - Sistema de Inventario</h3>
+          </div>
           <ul className="breadcrumbs mb-3">
             <li className="nav-home">
               <a href="#">
@@ -460,6 +487,115 @@ function ReportesVentasInventario() {
           </div>
         </div>
       </div>
+
+      {/* Modal del Menú Hamburguesa para Dispositivos Móviles */}
+      {menuHamburguesaVisible && (
+        <div className="modal fade show d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
+          <div className="modal-dialog modal-fullscreen-sm-down">
+            <div className="modal-content h-100" style={{ borderRadius: '0', border: 'none' }}>
+              <div className="modal-header bg-dark text-white" style={{ borderBottom: '1px solid #dee2e6' }}>
+                <h5 className="modal-title" style={{ fontSize: '1.2rem', margin: 0 }}>
+                  <i className="fas fa-bars me-2"></i> 
+                  Menú de Navegación
+                </h5>
+                <button 
+                  type="button" 
+                  className="btn-close btn-close-white" 
+                  onClick={cerrarMenuHamburguesa}
+                  aria-label="Cerrar"
+                ></button>
+              </div>
+              
+              <div className="modal-body p-0" style={{ overflowY: 'auto' }}>
+                <div className="p-3">
+                  {/* Información del usuario */}
+                  <div className="card bg-primary text-white mb-3">
+                    <div className="card-body text-center" style={{ padding: '20px' }}>
+                      <i className="fas fa-user-circle fa-3x mb-3"></i>
+                      <h6 className="mb-1">Bienvenido</h6>
+                      <p className="mb-0" style={{ fontSize: '0.9rem', opacity: 0.9 }}>
+                        {userInfo?.nombre || 'Usuario'} {userInfo?.apellido || ''}
+                      </p>
+                      <small style={{ fontSize: '0.8rem', opacity: 0.8 }}>
+                        {userInfo?.rol || 'Usuario'}
+                      </small>
+                    </div>
+                  </div>
+
+                  {/* Opciones de navegación */}
+                  <div className="list-group list-group-flush">
+                    <Link 
+                      to="/" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-home me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Dashboard</span>
+                    </Link>
+
+                    <Link 
+                      to="/tienda" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-store me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Tienda</span>
+                    </Link>
+
+                    <Link 
+                      to="/reporte-ventas" 
+                      className="list-group-item list-group-item-action d-flex align-items-center"
+                      onClick={cerrarMenuHamburguesa}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem'
+                      }}
+                    >
+                      <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
+                      <span>Reporte de ventas</span>
+                    </Link>
+
+                    {/* Cerrar sesión */}
+                    <button 
+                      className="list-group-item list-group-item-action d-flex align-items-center text-danger"
+                      onClick={() => {
+                        cerrarMenuHamburguesa();
+                        handleLogout();
+                      }}
+                      style={{ 
+                        padding: '15px 20px', 
+                        border: 'none', 
+                        borderBottom: '1px solid #dee2e6',
+                        fontSize: '1rem',
+                        backgroundColor: 'transparent',
+                        width: '100%',
+                        textAlign: 'left'
+                      }}
+                    >
+                      <i className="fas fa-sign-out-alt me-3" style={{ width: '20px' }}></i>
+                      <span>Cerrar Sesión</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Componente de notificaciones */}
       <NotificationModal

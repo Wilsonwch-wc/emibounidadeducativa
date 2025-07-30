@@ -58,6 +58,11 @@ const Compromiso = () => {
   const [numeroComprobante, setNumeroComprobante] = useState('');
   const [nitCi, setNitCi] = useState('');
 
+  // Estados para manejar múltiples inscripciones
+  const [inscripciones, setInscripciones] = useState([]);
+  const [mostrarInscripciones, setMostrarInscripciones] = useState(false);
+  const [inscripcionSeleccionada, setInscripcionSeleccionada] = useState(null);
+
   // Hook para notificaciones
   const { notification, showSuccess, showError, hideNotification } = useNotification();
 
@@ -73,6 +78,7 @@ const Compromiso = () => {
   const [showCompromiso, setShowCompromiso] = useState(false);
   const [showHistorial, setShowHistorial] = useState(false);
   const [showSaldos, setShowSaldos] = useState(false);
+  const [seccionActiva, setSeccionActiva] = useState('resumen'); // 'resumen', 'pagos', 'historial', 'saldos'
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -181,7 +187,7 @@ const Compromiso = () => {
     setBuscando(false);
   };
 
-  const cargarDatosEstudiante = (data) => {
+  const cargarDatosEstudiante = async (data) => {
     let fechaNacimiento = data.fecha_nacimiento;
     if (fechaNacimiento) {
       const d = new Date(fechaNacimiento);
@@ -217,29 +223,93 @@ const Compromiso = () => {
     setResultados([]);
     setError("");
     setEstudianteSeleccionado(true);
+    
+    // Cargar inscripciones del estudiante
+    await cargarInscripciones(data.id);
+  };
+
+  const cargarInscripciones = async (estudianteId) => {
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${estudianteId}/inscripciones`, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      
+      if (res.ok) {
+        const inscripcionesData = await res.json();
+        setInscripciones(inscripcionesData);
+        
+        // Si solo hay una inscripción, seleccionarla automáticamente
+        if (inscripcionesData.length === 1) {
+          setInscripcionSeleccionada(inscripcionesData[0]);
+          await cargarCompromiso(inscripcionesData[0].id);
+        } else if (inscripcionesData.length > 1) {
+          setMostrarInscripciones(true);
+        }
+      }
+    } catch (error) {
+      console.error('Error al cargar inscripciones:', error);
+    }
+  };
+
+  const seleccionarInscripcion = async (inscripcion) => {
+    setInscripcionSeleccionada(inscripcion);
+    setMostrarInscripciones(false);
+    await cargarCompromiso(inscripcion.id);
+  };
+
+  const activarSeccionPagos = () => {
+    setSeccionActiva('pagos');
+    setShowCompromiso(false);
+    setShowHistorial(false);
+    setShowSaldos(false);
   };
 
   // Cargar compromiso y pagos
-  const cargarCompromiso = async (id_estudiante) => {
+  const cargarCompromiso = async (inscripcion_id) => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`http://${window.location.hostname}:3001/api/compromiso-economico/${id_estudiante}`, {
+      const res = await fetch(`http://${window.location.hostname}:3001/api/compromiso-economico/inscripcion/${inscripcion_id}`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
       });
-      if (!res.ok) { setCompromiso(null); setPagos([]); return; }
-      const compromiso = await res.json();
+      
+      if (!res.ok) { 
+        setCompromiso(null); 
+        setPagos([]); 
+        return; 
+      }
+      
+      const data = await res.json();
+      const compromiso = data.compromiso;
       setCompromiso(compromiso);
-      // Cargar pagos
-      const resPagos = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados/${compromiso.id}`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      const pagos = await resPagos.json();
-      setPagos(pagos);
-    } catch { setCompromiso(null); setPagos([]); }
+      
+      if (compromiso) {
+        // Cargar pagos
+        const resPagos = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados/${compromiso.id}`, {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+        const pagos = await resPagos.json();
+        setPagos(pagos);
+      } else {
+        setPagos([]);
+      }
+      
+      // Mantener la sección activa actual
+      if (seccionActiva === 'pagos') {
+        setShowCompromiso(false);
+        setShowHistorial(false);
+        setShowSaldos(false);
+      }
+    } catch (error) { 
+      setCompromiso(null); 
+      setPagos([]); 
+    }
   };
 
   useEffect(() => {
@@ -270,6 +340,9 @@ const Compromiso = () => {
     setError("");
     setCompromiso(null);
     setPagos([]);
+    setInscripciones([]);
+    setMostrarInscripciones(false);
+    setInscripcionSeleccionada(null);
   };
 
   // Función para generar el PDF del pago
@@ -484,7 +557,7 @@ const Compromiso = () => {
       
       // Mostrar resultados al usuario
       if (pagosExitosos > 0) {
-        showSuccess('Pagos registrados', `${pagosExitosos} pago(s) registrado(s) exitosamente`);
+        showSuccess('Pagos registrados', `${pagosExitosos} pago(s) registrado(s) exitosamente. Puedes continuar registrando más pagos.`);
         
         // Calcular saldos pendientes para cada concepto
         let pagadoMesCuota = pagos.filter(p => p.mes === mesPago && p.tipo_pago === 'cuota').reduce((sum, p) => sum + Number(p.monto), 0);
@@ -518,7 +591,12 @@ const Compromiso = () => {
         setNitCi('');
         
         // Recargar pagos y compromiso para actualizar la tabla
-        await cargarCompromiso(form.id);
+        if (inscripcionSeleccionada) {
+          await cargarCompromiso(inscripcionSeleccionada.id);
+        }
+        
+        // Mantener la sección de pagos activa
+        activarSeccionPagos();
       }
       
       if (erroresPago.length > 0) {
@@ -766,6 +844,61 @@ const Compromiso = () => {
               </div>
             )}
           </div>
+
+          {/* Mostrar inscripciones si hay múltiples */}
+          {mostrarInscripciones && inscripciones.length > 1 && (
+            <div className="card mb-3">
+              <div className="card-header bg-warning text-dark">
+                <i className="fas fa-exclamation-triangle me-2"></i>
+                Selecciona una inscripción
+              </div>
+              <div className="card-body">
+                <p className="text-muted mb-3">
+                  Este estudiante tiene múltiples inscripciones. Selecciona la inscripción para la cual quieres gestionar el compromiso económico.
+                </p>
+                <div className="row">
+                  {inscripciones.map((inscripcion) => (
+                    <div key={inscripcion.id} className="col-md-6 mb-3">
+                      <div 
+                        className={`card cursor-pointer ${inscripcionSeleccionada?.id === inscripcion.id ? 'border-primary bg-light' : 'border-secondary'}`}
+                        onClick={() => seleccionarInscripcion(inscripcion)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <div className="card-body">
+                          <h6 className="card-title">
+                            {inscripcion.nivel_nombre} - {inscripcion.curso_nombre}
+                          </h6>
+                          <p className="card-text">
+                            <small className="text-muted">
+                              Bloque: {inscripcion.bloque_nombre}<br/>
+                              Turno: {inscripcion.turno}<br/>
+                              Fecha: {new Date(inscripcion.fecha_inscripcion).toLocaleDateString()}
+                            </small>
+                          </p>
+                          {inscripcion.tiene_compromiso ? (
+                            <span className="badge bg-success">Con compromiso</span>
+                          ) : (
+                            <span className="badge bg-warning">Sin compromiso</span>
+                          )}
+                          {inscripcionSeleccionada?.id === inscripcion.id && (
+                            <span className="badge bg-primary ms-2">Seleccionada</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Mostrar información de inscripción seleccionada */}
+          {inscripcionSeleccionada && !mostrarInscripciones && (
+            <div className="alert alert-info">
+              <strong>Inscripción activa:</strong> {inscripcionSeleccionada.nivel_nombre} - {inscripcionSeleccionada.curso_nombre} - {inscripcionSeleccionada.bloque_nombre}
+            </div>
+          )}
+
           {/* Eliminar cualquier tabla de resumen previa antigua que muestre valores estáticos como Bs 7500. Dejar solo la tabla dinámica que usa form.costo_mensual. */}
           {/* Si no hay compromiso, mostrar resumen y botón para registrar */}
           {!compromiso && (
@@ -1200,7 +1333,19 @@ const Compromiso = () => {
         </div>
       )}
       {/* Modal para registrar compromiso */}
-      <CompromisoModal isOpen={showModal} onClose={() => { setShowModal(false); cargarCompromiso(form.id); }} form={form} becas={becas} />
+      <CompromisoModal 
+        isOpen={showModal} 
+        onClose={async () => { 
+          setShowModal(false); 
+          if (inscripcionSeleccionada) {
+            await cargarCompromiso(inscripcionSeleccionada.id);
+            await cargarInscripciones(form.id);
+          }
+        }} 
+        form={form} 
+        becas={becas} 
+        inscripcion={inscripcionSeleccionada}
+      />
       
       {/* Modal para subir comprobante */}
       {showSubirModal && (

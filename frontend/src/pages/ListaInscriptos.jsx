@@ -37,7 +37,7 @@ function ListaInscriptos() {
     id_beca: ''
   });
 
-  // Estado inicial actualizado
+  // Estado inicial actualizado - Solo datos generales del estudiante
   const [formData, setFormData] = useState({
     nombre: '',
     apellido_paterno: '',
@@ -48,11 +48,6 @@ function ListaInscriptos() {
     genero: '',
     direccion: '',
     codigo_estudiante: '',
-    nivel_id: '',
-    curso_id: '',
-    bloque_id: '',
-    turno: '',
-    fecha_inscripcion: '',
     nombre_padre: '',
     apellido_padre: '',
     ci_padre: '',
@@ -76,8 +71,7 @@ function ListaInscriptos() {
     evaluacion_psicologica: '',
     seguro_medico: '',
     alergias: '',
-    vacunas: '',
-    id_beca: ''
+    vacunas: ''
   });
 
   // Estados para WhatsApp
@@ -132,81 +126,7 @@ function ListaInscriptos() {
     }
   };
 
-  // Cargar niveles al inicio
-  useEffect(() => {
-    const token = localStorage.getItem('token');
-    fetch(`http://${window.location.hostname}:3001/api/niveles`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).then(res => res.json()).then(setNiveles);
-  }, []);
 
-  // Modificar el useEffect de cursos para no borrar curso_id si ya existe
-  useEffect(() => {
-    if (formData.nivel_id) {
-      const token = localStorage.getItem('token');
-      fetch(`http://${window.location.hostname}:3001/api/cursos`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      })
-        .then(res => res.json())
-        .then(data => {
-          let cursosFiltrados = data.filter(c => c.nivel_id == formData.nivel_id);
-          // Si el curso_id ya está en formData y no está en la lista, lo agrego
-          if (formData.curso_id && !cursosFiltrados.some(c => c.id == formData.curso_id)) {
-            const cursoActual = data.find(c => c.id == formData.curso_id);
-            if (cursoActual) cursosFiltrados = [...cursosFiltrados, cursoActual];
-          }
-          setCursos(cursosFiltrados);
-        });
-    } else {
-      setCursos([]);
-    }
-    // Solo borro curso_id si no hay ninguno seleccionado
-    if (!formData.nivel_id) {
-      setFormData(f => ({ ...f, curso_id: '', bloque_id: '' }));
-    }
-  }, [formData.nivel_id]);
-
-  // Cargar bloques cuando cambia el curso
-  useEffect(() => {
-    if (formData.curso_id) {
-      const token = localStorage.getItem('token');
-      fetch(`http://${window.location.hostname}:3001/api/bloque_curso`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      })
-        .then(res => res.json())
-        .then(data => {
-          // data: [{id, bloque_id, curso_id}]
-          const bloquesIds = data.filter(bc => bc.curso_id == formData.curso_id).map(bc => bc.bloque_id);
-          fetch(`http://${window.location.hostname}:3001/api/bloques-generales`, {
-            headers: {
-              'Authorization': `Bearer ${token}`
-            }
-          })
-            .then(res => res.json())
-            .then(bloquesAll => {
-              // Solo incluir bloques que estén en bloquesIds
-              const filteredBloques = bloquesAll.filter(b => bloquesIds.includes(b.id));
-              setBloques(filteredBloques); // ACTUALIZA EL ESTADO PARA EL SELECT
-              // Si el bloque_id seleccionado es uno de los bloques de este curso, lo mantengo seleccionado
-              const selectedBloque = filteredBloques.find(b => b.id === formData.bloque_id);
-              if (selectedBloque) {
-                setFormData(f => ({ ...f, bloque_id: selectedBloque.id }));
-              } else {
-                setFormData(f => ({ ...f, bloque_id: '' }));
-              }
-            });
-        });
-    } else {
-      setBloques([]); // LIMPIA EL SELECT SI NO HAY CURSO
-      setFormData(f => ({ ...f, bloque_id: '' }));
-    }
-  }, [formData.curso_id]);
 
   // Cargar becas al inicio
   useEffect(() => {
@@ -304,48 +224,7 @@ function ListaInscriptos() {
         });
         const data = await response.json();
         if (response.ok) {
-          // 1. Cargar cursos del nivel
-          let cursosData = [];
-          let cursosFiltrados = [];
-          if (data.nivel_id) {
-            const resCursos = await fetch(`http://${window.location.hostname}:3001/api/cursos`, {
-              headers: {
-                'Authorization': `Bearer ${token}`
-              }
-            });
-            cursosData = await resCursos.json();
-            cursosFiltrados = cursosData.filter(c => c.nivel_id == data.nivel_id);
-            // Si el curso_id no está en la lista, agrégalo manualmente
-            if (data.curso_id && !cursosFiltrados.some(c => c.id == data.curso_id)) {
-              const cursoActual = cursosData.find(c => c.id == data.curso_id);
-              if (cursoActual) cursosFiltrados = [...cursosFiltrados, cursoActual];
-            }
-            setCursos(cursosFiltrados);
-          } else {
-            setCursos([]);
-          }
-          // 2. Cargar bloques del curso
-          let bloquesFiltrados = [];
-          if (data.curso_id) {
-            const resBC = await fetch(`http://${window.location.hostname}:3001/api/bloque_curso`, {
-              headers: {
-                'Authorization': `Bearer ${token}`
-              }
-            });
-            const bcData = await resBC.json();
-            const bloquesIds = bcData.filter(bc => bc.curso_id == data.curso_id).map(bc => bc.bloque_id);
-            const resBloques = await fetch(`http://${window.location.hostname}:3001/api/bloques-generales`, {
-              headers: {
-                'Authorization': `Bearer ${token}`
-              }
-            });
-            const bloquesAll = await resBloques.json();
-            bloquesFiltrados = bloquesAll.filter(b => bloquesIds.includes(b.id));
-            setBloques(bloquesFiltrados);
-          } else {
-            setBloques([]);
-          }
-          // 3. Setear formData y mostrar modal (después de setCursos)
+          // Setear formData y mostrar modal (solo datos generales del estudiante)
           setTimeout(() => {
             const formDataCompleto = {
               nombre: data.nombre || '',
@@ -356,11 +235,6 @@ function ListaInscriptos() {
               direccion: data.direccion || '',
               genero: data.genero || '',
               codigo_estudiante: data.codigo_estudiante || '',
-              nivel_id: data.nivel_id || '',
-              curso_id: data.curso_id || '',
-              bloque_id: data.bloque_id || '',
-              turno: data.turno || '',
-              fecha_inscripcion: data.fecha_inscripcion ? data.fecha_inscripcion.split('T')[0] : '',
               nombre_padre: data.nombre_padre || '',
               apellido_padre: data.apellido_padre || '',
               ci_padre: data.ci_padre || '',
@@ -385,8 +259,7 @@ function ListaInscriptos() {
               seguro_medico: data.seguro_medico || '',
               alergias: data.alergias || '',
               vacunas: data.vacunas || '',
-              ci_estudiante: data.ci_estudiante || '',
-              id_beca: data.id_beca || ''
+              ci_estudiante: data.ci_estudiante || ''
             };
             setEditingInscripto(data);
             setFormData(formDataCompleto);
@@ -404,12 +277,10 @@ function ListaInscriptos() {
       setEditingInscripto(null);
       setFormData({
         nombre: '', apellido_paterno: '', apellido_materno: '', fecha_nacimiento: '', lugar_nacimiento: '', direccion: '',
-        genero: '', codigo_estudiante: '', nivel_id: '', curso_id: '', bloque_id: '', turno: '', fecha_inscripcion: '', nombre_padre: '', apellido_padre: '',
+        genero: '', codigo_estudiante: '', nombre_padre: '', apellido_padre: '',
         ci_padre: '', profesion_padre: '', lugar_trabajo_padre: '', telefono_domicilio_padre: '', telefono_oficina_padre: '', telefono_celular_padre: '', nombre_madre: '', apellido_madre: '',
-        ci_madre: '', profesion_madre: '', lugar_trabajo_madre: '', telefono_domicilio_madre: '', telefono_oficina_madre: '', telefono_celular_madre: '', autorizado1_nombre: '', autorizado1_telefono: '', autorizado2_nombre: '', autorizado2_telefono: '', evaluacion_psicologica: '', seguro_medico: '', alergias: '', vacunas: '', ci_estudiante: '', id_beca: ''
+        ci_madre: '', profesion_madre: '', lugar_trabajo_madre: '', telefono_domicilio_madre: '', telefono_oficina_madre: '', telefono_celular_madre: '', autorizado1_nombre: '', autorizado1_telefono: '', autorizado2_nombre: '', autorizado2_telefono: '', evaluacion_psicologica: '', seguro_medico: '', alergias: '', vacunas: '', ci_estudiante: ''
       });
-      setCursos([]);
-      setBloques([]);
       setShowModal(true);
     }
   };
@@ -1104,85 +975,7 @@ function ListaInscriptos() {
                         <option value="F">Femenino</option>
                       </select>
                     </div>
-                    {/* Datos del Curso */}
-                    <div className="col-12 mt-4">
-                      <h6 className="bg-info text-white p-2 rounded shadow-sm d-flex align-items-center">
-                        <i className="fas fa-chalkboard-teacher me-2"></i> Datos del Curso
-                      </h6>
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Nivel *</label>
-                      <select
-                        className="form-select"
-                        name="nivel_id"
-                        value={formData.nivel_id}
-                        onChange={handleChange}
-                        required
-                      >
-                        <option value="">Selecciona nivel</option>
-                        {niveles.map(n => (
-                          <option key={n.id} value={n.id}>{n.nombre}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Curso *</label>
-                      <select
-                        className="form-select"
-                        name="curso_id"
-                        value={formData.curso_id}
-                        onChange={handleChange}
-                        required
-                        disabled={!formData.nivel_id}
-                      >
-                        <option value="">Selecciona curso</option>
-                        {cursos.map(c => (
-                          <option key={c.id} value={c.id}>{c.nombre}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Bloque *</label>
-                      <select
-                        className="form-select"
-                        name="bloque_id"
-                        value={formData.bloque_id}
-                        onChange={handleChange}
-                        required
-                        disabled={!formData.curso_id}
-                      >
-                        <option value="">Selecciona bloque</option>
-                        {Array.isArray(bloques) && bloques.map(b => (
-                          <option key={b.id} value={b.id}>{b.descripcion}</option>
-                        ))}
-                      </select>
-                    </div>
-                    {/* Resto de campos secundarios */}
-                    <div className="col-md-4">
-                      <label className="form-label">Turno *</label>
-                      <select
-                        className="form-select"
-                        name="turno"
-                        value={formData.turno}
-                        onChange={handleChange}
-                        required
-                      >
-                        <option value="">Selecciona turno</option>
-                        <option value="Mañana">Mañana</option>
-                        <option value="Tarde">Tarde</option>
-                      </select>
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Fecha de Inscripción *</label>
-                      <input
-                        type="date"
-                        className="form-control"
-                        name="fecha_inscripcion"
-                        value={formData.fecha_inscripcion}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
+
 
                     {/* Datos del padre */}
                     <div className="col-12 mt-4">
@@ -1451,21 +1244,7 @@ function ListaInscriptos() {
                         onChange={handleChange}
                       />
                     </div>
-                    {/* Beca */}
-                    <div className="col-md-4">
-                      <label className="form-label">Beca</label>
-                      <select
-                        className="form-select"
-                        name="id_beca"
-                        value={formData.id_beca}
-                        onChange={handleChange}
-                      >
-                        <option value="">Sin beca</option>
-                        {becas.map(b => (
-                          <option key={b.id} value={b.id}>{b.descripcion} ({b.descuento}%)</option>
-                        ))}
-                      </select>
-                    </div>
+
                   </div>
                 </div>
                 <div className="modal-footer">
