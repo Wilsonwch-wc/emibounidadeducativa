@@ -657,33 +657,93 @@ const Compromiso = () => {
     try {
       const token = localStorage.getItem('token');
       const fechaHoy = new Date().toISOString().slice(0, 10);
-      const detalleAuto = `Pago por ${mesesSeleccionados.length} mes(es): ${mesesSeleccionados.join(', ')} - Cuota: Bs ${montoCuota} - Material: Bs ${montoMaterial} - ${fechaHoy}`;
+      const anioActual = new Date().getFullYear();
       
-      const pagoData = {
-        id_compromiso: compromiso.id,
-        fecha_pago: fechaHoy,
-        monto: montoTotal,
-        tipo_pago: 'cuota',
-        detalle: detalleAuto,
-        mes: mesesSeleccionados.join(','),
-        anio: new Date().getFullYear(),
-        forma_pago: formaPago || 'Efectivo',
-        observacion: observacionPago.trim() || 'Pago por meses específicos',
-        numero_comprobante: numeroComprobante.trim() || null,
-        nit_ci: nitCi.trim() || null
-      };
+      let pagosARegistrar = [];
+      let pagosExitosos = 0;
+      let erroresPago = [];
 
-      const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(pagoData)
-      });
+      // Registrar pago de cuota si hay monto
+      if (montoCuota > 0) {
+        const detalleCuota = `Pago por ${mesesSeleccionados.length} mes(es): ${mesesSeleccionados.join(', ')} - Cuota: Bs ${montoCuota} - ${fechaHoy}`;
+        
+        const pagoCuotaData = {
+          id_compromiso: compromiso.id,
+          fecha_pago: fechaHoy,
+          monto: montoCuota,
+          tipo_pago: 'cuota',
+          detalle: detalleCuota,
+          mes: mesesSeleccionados.join(','),
+          anio: anioActual,
+          forma_pago: formaPago || 'Efectivo',
+          observacion: observacionPago.trim() || 'Pago por meses específicos',
+          numero_comprobante: numeroComprobante.trim() || null,
+          nit_ci: nitCi.trim() || null
+        };
 
-      if (response.ok) {
-        showSuccess('Éxito', `Pago de Bs ${montoTotal.toFixed(2)} registrado exitosamente por ${mesesSeleccionados.length} mes(es)`);
+        try {
+          const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
+            method: 'POST',
+            headers: { 
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(pagoCuotaData)
+          });
+
+          if (response.ok) {
+            pagosExitosos++;
+          } else {
+            const errorData = await response.json();
+            erroresPago.push(`Error al registrar cuota: ${errorData.message || 'Error desconocido'}`);
+          }
+        } catch (error) {
+          erroresPago.push(`Error de conexión al registrar cuota: ${error.message}`);
+        }
+      }
+
+      // Registrar pago de material didáctico si hay monto
+      if (montoMaterial > 0) {
+        const detalleMaterial = `Pago de material didáctico - Bs ${montoMaterial} - ${fechaHoy}`;
+        
+        const pagoMaterialData = {
+          id_compromiso: compromiso.id,
+          fecha_pago: fechaHoy,
+          monto: montoMaterial,
+          tipo_pago: 'material',
+          detalle: detalleMaterial,
+          mes: 'general',
+          anio: anioActual,
+          forma_pago: formaPago || 'Efectivo',
+          observacion: observacionPago.trim() || 'Pago de material didáctico',
+          numero_comprobante: numeroComprobante.trim() || null,
+          nit_ci: nitCi.trim() || null
+        };
+
+        try {
+          const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
+            method: 'POST',
+            headers: { 
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(pagoMaterialData)
+          });
+
+          if (response.ok) {
+            pagosExitosos++;
+          } else {
+            const errorData = await response.json();
+            erroresPago.push(`Error al registrar material: ${errorData.message || 'Error desconocido'}`);
+          }
+        } catch (error) {
+          erroresPago.push(`Error de conexión al registrar material: ${error.message}`);
+        }
+      }
+
+      // Mostrar resultados
+      if (pagosExitosos > 0) {
+        showSuccess('Éxito', `${pagosExitosos} pago(s) registrado(s) exitosamente por un total de Bs ${montoTotal.toFixed(2)}`);
         
         // Limpiar formulario
         setMesesSeleccionados([]);
@@ -701,10 +761,12 @@ const Compromiso = () => {
         if (compromiso && compromiso.id_inscripcion) {
           await cargarCompromiso(compromiso.id_inscripcion);
         }
-      } else {
-        const errorData = await response.json();
-        showError('Error', errorData.message || 'Error al registrar el pago');
       }
+
+      if (erroresPago.length > 0) {
+        showError('Errores en el registro', erroresPago.join('\n'));
+      }
+
     } catch (error) {
       console.error('Error al pagar meses seleccionados:', error);
       showError('Error', 'Error de conexión al registrar el pago');
