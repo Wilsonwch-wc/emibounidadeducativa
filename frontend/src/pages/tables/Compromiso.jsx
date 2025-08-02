@@ -456,7 +456,25 @@ const Compromiso = () => {
       doc.setFontSize(11);
       // Construir filas para la tabla: mensualidad y material didáctico por separado si corresponde
       const bodyRows = [];
+      
+      // Calcular montos esperados para determinar el estado
+      const montoEsperadoCuota = compromiso ? Math.round((compromiso.total_cuotas / 10) * 100) / 100 : 0;
+      const montoEsperadoMaterial = compromiso ? compromiso.total_material : 400;
+      
       if (parseFloat(pago.monto_cuota) > 0) {
+        // Determinar estado de la cuota
+        let estadoCuota = 'Pendiente';
+        if (pago.saldoPendienteCuota !== undefined) {
+          if (pago.saldoPendienteCuota === 0) {
+            estadoCuota = 'Mes cancelado';
+          } else if (pago.saldoPendienteCuota > 0) {
+            estadoCuota = `Parcial (Falta Bs ${pago.saldoPendienteCuota.toFixed(2)})`;
+          }
+        } else {
+          // Si no hay saldoPendienteCuota, asumir que está pagado completo
+          estadoCuota = 'Mes cancelado';
+        }
+        
         bodyRows.push([
           pago.fecha_pago ? pago.fecha_pago.slice(0, 10) : '',
           pago.mes,
@@ -466,10 +484,29 @@ const Compromiso = () => {
           pago.forma_pago || '',
           pago.detalle,
           pago.observacion || 'ninguna observación',
-          pago.saldoPendienteCuota === 0 ? 'Pagado' : pago.saldoPendienteCuota < pago.monto_cuota ? `Parcial (Falta Bs ${pago.saldoPendienteCuota})` : 'Pendiente'
+          estadoCuota
         ]);
       }
+      
       if (parseFloat(pago.monto_material) > 0) {
+        // Determinar estado del material
+        let estadoMaterial = 'Pendiente';
+        if (pago.saldoPendienteMaterial !== undefined) {
+          if (pago.saldoPendienteMaterial === 0) {
+            estadoMaterial = 'Material cancelado';
+          } else if (pago.saldoPendienteMaterial > 0) {
+            estadoMaterial = `Parcial (Falta Bs ${pago.saldoPendienteMaterial.toFixed(2)})`;
+          }
+        } else {
+          // Si no hay saldoPendienteMaterial, verificar si el monto cubre el total esperado
+          if (parseFloat(pago.monto_material) >= montoEsperadoMaterial) {
+            estadoMaterial = 'Material cancelado';
+          } else {
+            const faltante = montoEsperadoMaterial - parseFloat(pago.monto_material);
+            estadoMaterial = `Parcial (Falta Bs ${faltante.toFixed(2)})`;
+          }
+        }
+        
         bodyRows.push([
           pago.fecha_pago ? pago.fecha_pago.slice(0, 10) : '',
           pago.mes,
@@ -479,11 +516,19 @@ const Compromiso = () => {
           pago.forma_pago || '',
           pago.detalle,
           pago.observacion || 'ninguna observación',
-          pago.saldoPendienteMaterial === 0 ? 'Pagado' : pago.saldoPendienteMaterial < pago.monto_material ? `Parcial (Falta Bs ${pago.saldoPendienteMaterial})` : 'Pendiente'
+          estadoMaterial
         ]);
       }
+      
       // Si solo hay un monto (por compatibilidad), mostrar como antes
       if (bodyRows.length === 0) {
+        let estado = 'Pendiente';
+        if (saldoPendiente === 0) {
+          estado = pago.tipo_pago === 'cuota' ? 'Mes cancelado' : 'Material cancelado';
+        } else if (saldoPendiente > 0 && saldoPendiente < parseFloat(pago.monto)) {
+          estado = `Parcial (Falta Bs ${saldoPendiente.toFixed(2)})`;
+        }
+        
         bodyRows.push([
           pago.fecha_pago ? pago.fecha_pago.slice(0, 10) : '',
           pago.mes,
@@ -493,7 +538,7 @@ const Compromiso = () => {
           pago.forma_pago || '',
           pago.detalle,
           pago.observacion || 'ninguna observación',
-          saldoPendiente === 0 ? 'Pagado' : saldoPendiente < pago.monto ? `Parcial (Falta Bs ${saldoPendiente})` : 'Pendiente'
+          estado
         ]);
       }
       autoTable(doc, {
@@ -527,6 +572,12 @@ const Compromiso = () => {
       doc.setFontSize(10);
       doc.text('Firma del encargado', columna1X + 15, firmaTextoY);
       doc.text('Firma del responsable', columna2X + 10, firmaTextoY);
+      
+      // Agregar CI del pagador debajo de la firma del responsable
+      if (pago.nit_ci) {
+        doc.setFontSize(9);
+        doc.text(`CI: ${pago.nit_ci}`, columna2X + 20, firmaTextoY + 8);
+      }
       
       doc.save(`comprobante_pago_${estudiante.nombre}_${pago.mes}_${pago.anio}.pdf`);
     };
@@ -637,6 +688,11 @@ const Compromiso = () => {
           if (response.ok && result.ok) {
             pagosExitosos++;
             console.log('Pago registrado exitosamente:', result);
+            
+            // Verificar si el compromiso fue marcado como concluido
+            if (result.compromiso_concluido) {
+              showSuccess('¡Compromiso Concluido!', 'El compromiso económico ha sido marcado como CONCLUIDO al completar todos los pagos.');
+            }
           } else {
             erroresPago.push(`Error al registrar pago de ${pago.tipo_pago}: ${result.message || 'Error desconocido'}`);
             console.error('Error en respuesta del servidor:', result);

@@ -1003,8 +1003,8 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
     }
 
     const [result] = await pool.query(
-      `INSERT INTO compromiso_economico (id_estudiante, inscripcion_id, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO compromiso_economico (id_estudiante, inscripcion_id, id_beca, meses_beca, total_cuotas, total_material, total_general, cuotas, descuento_aplicado, observacion, estado_compromiso, fecha_cambio_estado)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'activo', CURDATE())`,
       [id_estudiante, inscripcion_id, inscripcion[0].id_beca, inscripcion[0].meses_beca, total_cuotas, total_material, total_general, cuotas || 10, descuento_aplicado || 0, observacion || null]
     );
     
@@ -1050,7 +1050,8 @@ app.get('/api/estudiantes/:id/inscripciones', async (req, res) => {
     const [rows] = await pool.query(`
       SELECT i.*, n.nombre AS nivel_nombre, c.nombre AS curso_nombre, 
              b.descripcion AS bloque_nombre, i.meses_beca,
-             CASE WHEN ce.id IS NOT NULL THEN 1 ELSE 0 END as tiene_compromiso
+             CASE WHEN ce.id IS NOT NULL THEN 1 ELSE 0 END as tiene_compromiso,
+             ce.estado_compromiso
       FROM inscripciones i
       LEFT JOIN nivel n ON i.nivel_id = n.id
       LEFT JOIN curso c ON i.curso_id = c.id
@@ -1131,7 +1132,50 @@ app.post('/api/pagos-realizados', authMiddleware, async (req, res) => {
     }
     // --- Fin registro automático ---
 
-    res.json({ ok: true, id: result.insertId, message: 'Pago registrado correctamente' });
+    // --- Verificar si el compromiso está completamente pagado ---
+    const [compromisoCheck] = await pool.query(`
+      SELECT ce.id, ce.total_general, ce.estado_compromiso,
+             COALESCE(SUM(pr.monto), 0) as total_pagado,
+             (ce.total_general - COALESCE(SUM(pr.monto), 0)) as saldo_pendiente
+      FROM compromiso_economico ce
+      LEFT JOIN pagos_realizados pr ON ce.id = pr.id_compromiso
+      WHERE ce.id = ?
+      GROUP BY ce.id
+    `, [id_compromiso]);
+
+    if (compromisoCheck.length > 0) {
+      const comp = compromisoCheck[0];
+      
+      // Si está completamente pagado y aún está activo, marcarlo como concluido
+      if (comp.saldo_pendiente <= 0.01 && comp.estado_compromiso === 'activo') {
+        await pool.query(`
+          UPDATE compromiso_economico 
+          SET estado_compromiso = 'concluido',
+              fecha_cambio_estado = CURDATE(),
+              observacion_estado = 'Concluido automáticamente al completar pagos'
+          WHERE id = ?
+        `, [id_compromiso]);
+        
+        res.json({ 
+          ok: true, 
+          id: result.insertId, 
+          message: 'Pago registrado correctamente. Compromiso marcado como CONCLUIDO.',
+          compromiso_concluido: true,
+          total_pagado: comp.total_pagado + parseFloat(monto),
+          total_general: comp.total_general
+        });
+      } else {
+        res.json({ 
+          ok: true, 
+          id: result.insertId, 
+          message: 'Pago registrado correctamente',
+          compromiso_concluido: false,
+          saldo_pendiente: comp.saldo_pendiente
+        });
+      }
+    } else {
+      res.json({ ok: true, id: result.insertId, message: 'Pago registrado correctamente' });
+    }
   } catch (error) {
     console.error('Error al registrar pago:', error);
     
@@ -1162,6 +1206,219 @@ app.delete('/api/pagos-realizados/:id', async (req, res) => {
     res.json({ ok: true });
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al eliminar pago', error: error.message });
+  }
+});
+
+// Marcar compromiso como concluido
+app.put('/api/compromiso-economico/:id/concluir', authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { observacion } = req.body;
+    
+    // Verificar que el compromiso existe y obtener información
+    const [compromiso] = await pool.query(`
+      SELECT ce.*, 
+             COALESCE(SUM(pr.monto), 0) as total_pagado,
+             (ce.total_general - COALESCE(SUM(pr.monto), 0)) as saldo_pendiente
+      FROM compromiso_economico ce
+      LEFT JOIN pagos_realizados pr ON ce.id = pr.id_compromiso
+      WHERE ce.id = ?
+      GROUP BY ce.id
+    `, [id]);
+    
+    if (compromiso.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Compromiso no encontrado' });
+    }
+    
+    const comp = compromiso[0];
+    
+    // Verificar que esté completamente pagado
+    if (comp.saldo_pendiente > 0.01) { // Tolerancia para decimales
+      return res.status(400).json({ 
+        ok: false, 
+        message: `No se puede concluir el compromiso. Saldo pendiente: Bs ${comp.saldo_pendiente.toFixed(2)}` 
+      });
+    }
+    
+    // Marcar como concluido
+    await pool.query(`
+      UPDATE compromiso_economico 
+      SET estado_compromiso = 'concluido',
+          fecha_conclusion = CURDATE(),
+          observacion_conclusion = ?
+      WHERE id = ?
+    `, [observacion || 'Compromiso concluido automáticamente', id]);
+    
+    res.json({ 
+      ok: true, 
+      message: 'Compromiso marcado como concluido exitosamente',
+      total_pagado: comp.total_pagado,
+      total_general: comp.total_general
+    });
+    
+  } catch (error) {
+    console.error('Error al concluir compromiso:', error);
+    res.status(500).json({ ok: false, message: 'Error al concluir compromiso', error: error.message });
+  }
+});
+
+// Obtener compromisos por estudiante y gestión académica
+app.get('/api/estudiante/:id/compromisos-historial', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { gestion } = req.query;
+    
+    let query = `
+      SELECT ce.*, 
+             i.gestion_academica,
+             i.estado_inscripcion,
+             n.nombre as nivel_nombre,
+             c.nombre as curso_nombre,
+             b.descripcion as bloque_nombre,
+             COALESCE(SUM(pr.monto), 0) as total_pagado,
+             (ce.total_general - COALESCE(SUM(pr.monto), 0)) as saldo_pendiente,
+             CASE 
+               WHEN (ce.total_general - COALESCE(SUM(pr.monto), 0)) <= 0.01 THEN 'SI'
+               ELSE 'NO'
+             END as completamente_pagado
+      FROM compromiso_economico ce
+      INNER JOIN inscripciones i ON ce.inscripcion_id = i.id
+      INNER JOIN nivel n ON i.nivel_id = n.id
+      INNER JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      LEFT JOIN pagos_realizados pr ON ce.id = pr.id_compromiso
+      WHERE ce.id_estudiante = ?
+    `;
+    
+    const params = [id];
+    
+    if (gestion) {
+      query += ` AND i.gestion_academica = ?`;
+      params.push(gestion);
+    }
+    
+    query += ` GROUP BY ce.id ORDER BY i.gestion_academica DESC, ce.fecha_creacion DESC`;
+    
+    const [rows] = await pool.query(query, params);
+    
+    res.json({ ok: true, compromisos: rows });
+    
+  } catch (error) {
+    console.error('Error al obtener historial de compromisos:', error);
+    res.status(500).json({ ok: false, message: 'Error al obtener historial', error: error.message });
+  }
+});
+
+// Obtener gestiones académicas disponibles
+app.get('/api/gestiones-academicas', async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT DISTINCT i.gestion_academica as anio,
+             CONCAT('Gestión Académica ', i.gestion_academica) as nombre,
+             COUNT(DISTINCT ce.id) as total_compromisos,
+             COUNT(DISTINCT CASE WHEN ce.estado_compromiso = 'activo' THEN ce.id END) as compromisos_activos,
+             COUNT(DISTINCT CASE WHEN ce.estado_compromiso = 'concluido' THEN ce.id END) as compromisos_concluidos
+      FROM inscripciones i
+      LEFT JOIN compromiso_economico ce ON i.id = ce.inscripcion_id
+      GROUP BY i.gestion_academica
+      ORDER BY i.gestion_academica DESC
+    `);
+    
+    res.json({ ok: true, gestiones: rows });
+    
+  } catch (error) {
+    console.error('Error al obtener gestiones académicas:', error);
+    res.status(500).json({ ok: false, message: 'Error al obtener gestiones', error: error.message });
+  }
+});
+
+// Verificar automáticamente compromisos que pueden ser concluidos
+app.post('/api/compromisos/verificar-conclusion', authMiddleware, async (req, res) => {
+  try {
+    // Buscar compromisos activos que estén completamente pagados
+    const [compromisos] = await pool.query(`
+      SELECT ce.id, ce.id_estudiante, ce.total_general,
+             COALESCE(SUM(pr.monto), 0) as total_pagado,
+             (ce.total_general - COALESCE(SUM(pr.monto), 0)) as saldo_pendiente,
+             e.nombre, e.apellido_paterno, e.apellido_materno
+      FROM compromiso_economico ce
+      INNER JOIN estudiantes e ON ce.id_estudiante = e.id
+      LEFT JOIN pagos_realizados pr ON ce.id = pr.id_compromiso
+      WHERE ce.estado_compromiso = 'activo'
+      GROUP BY ce.id
+      HAVING saldo_pendiente <= 0.01
+    `);
+    
+    let concluidos = 0;
+    const resultados = [];
+    
+    for (const comp of compromisos) {
+      try {
+        await pool.query(`
+          UPDATE compromiso_economico 
+          SET estado_compromiso = 'concluido',
+              fecha_conclusion = CURDATE(),
+              observacion_conclusion = 'Concluido automáticamente - pagos completos'
+          WHERE id = ?
+        `, [comp.id]);
+        
+        concluidos++;
+        resultados.push({
+          id: comp.id,
+          estudiante: `${comp.nombre} ${comp.apellido_paterno} ${comp.apellido_materno}`,
+          total_pagado: comp.total_pagado
+        });
+      } catch (error) {
+        console.error(`Error al concluir compromiso ${comp.id}:`, error);
+      }
+    }
+    
+    res.json({ 
+      ok: true, 
+      message: `Se concluyeron ${concluidos} compromisos automáticamente`,
+      compromisos_concluidos: resultados
+    });
+    
+  } catch (error) {
+    console.error('Error al verificar conclusión de compromisos:', error);
+    res.status(500).json({ ok: false, message: 'Error al verificar compromisos', error: error.message });
+  }
+});
+
+// Modificar la ruta existente para incluir filtro por gestión académica
+app.get('/api/compromiso-economico/:id_estudiante', async (req, res) => {
+  try {
+    const { id_estudiante } = req.params;
+    const { gestion } = req.query;
+    
+    let query = `
+      SELECT ce.*, i.costo_mensual as costo_mensual_original, i.gestion_academica,
+             n.nombre as nivel_nombre, c.nombre as curso_nombre
+      FROM compromiso_economico ce
+      LEFT JOIN inscripciones i ON ce.inscripcion_id = i.id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      WHERE ce.id_estudiante = ?
+    `;
+    
+    const params = [id_estudiante];
+    
+    if (gestion) {
+      query += ` AND i.gestion_academica = ?`;
+      params.push(gestion);
+    }
+    
+    query += ` ORDER BY ce.fecha_creacion DESC LIMIT 1`;
+    
+    const [rows] = await pool.query(query, params);
+    
+    if (rows.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Compromiso no encontrado' });
+    }
+    
+    res.json(rows[0]);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener compromiso', error: error.message });
   }
 });
 

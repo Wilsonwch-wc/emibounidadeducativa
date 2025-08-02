@@ -59,6 +59,8 @@ const Compromiso = () => {
   const [mesesSeleccionados, setMesesSeleccionados] = useState([]);
   const [mostrarSeleccionMeses, setMostrarSeleccionMeses] = useState(false);
   const [mostrarModalPago, setMostrarModalPago] = useState(false);
+  const [montoEditable, setMontoEditable] = useState('');
+  const [modoEdicionMonto, setModoEdicionMonto] = useState(false);
 
   // Estados para manejar múltiples inscripciones
   const [inscripciones, setInscripciones] = useState([]);
@@ -105,14 +107,11 @@ const Compromiso = () => {
   // Efecto para inicializar los campos de pago cuando se seleccionan meses
   useEffect(() => {
     if (mesesSeleccionados.length > 0) {
-      const montoCalculado = calcularMontoMesesSeleccionados();
-      setPagoCuota(montoCalculado.toString());
       setPagoMaterial('0');
     } else {
-      setPagoCuota('');
       setPagoMaterial('');
     }
-  }, [mesesSeleccionados, compromiso]);
+  }, [mesesSeleccionados]);
 
   const getBecaEstudiante = (id_beca) => {
     if (!id_beca) return null;
@@ -386,7 +385,68 @@ const Compromiso = () => {
       doc.setFontSize(11);
       // Construir filas para la tabla: mensualidad y material didáctico por separado si corresponde
       const bodyRows = [];
+      
+      // Calcular montos esperados para determinar el estado
+      const montoEsperadoCuota = compromiso ? Math.round((compromiso.total_cuotas / 10) * 100) / 100 : 0;
+      const montoEsperadoMaterial = compromiso ? compromiso.total_material : 400;
+      
       if (parseFloat(pago.monto_cuota) > 0) {
+        // Determinar estado de la cuota basándose en el mes específico
+        let estadoCuota = 'Pendiente';
+        
+        // Si el pago es para un mes específico, calcular el estado real
+        if (pago.mes && pago.mes !== 'general') {
+          // Para pagos de múltiples meses, tomar el primer mes para el cálculo
+          const mesParaCalculo = pago.mes.includes(',') ? pago.mes.split(',')[0].trim() : pago.mes;
+          const montoTotalMes = Math.round(calcularMontoMes(mesParaCalculo) * 100) / 100;
+          
+          // Calcular el monto pagado ANTES de este pago específico
+          let montoPagadoAntes = 0;
+          pagos.forEach(pagoAnterior => {
+            // Solo considerar pagos anteriores a este (por fecha y hora)
+            if (pagoAnterior.id !== pago.id && (pagoAnterior.tipo_pago === 'cuota' || pagoAnterior.tipo_pago === 'ambos')) {
+              if (pagoAnterior.mes && pagoAnterior.mes.includes(',')) {
+                // Pago múltiple (legacy)
+                const mesesPago = pagoAnterior.mes.split(',').map(m => m.trim());
+                if (mesesPago.includes(mesParaCalculo)) {
+                  const montoAPagar = pagoAnterior.tipo_pago === 'ambos' ? Number(pagoAnterior.monto_cuota || 0) : Number(pagoAnterior.monto || 0);
+                  montoPagadoAntes += montoAPagar / mesesPago.length;
+                }
+              } else if (pagoAnterior.mes === mesParaCalculo) {
+                // Pago individual
+                const montoAPagar = pagoAnterior.tipo_pago === 'ambos' ? Number(pagoAnterior.monto_cuota || 0) : Number(pagoAnterior.monto || 0);
+                montoPagadoAntes += montoAPagar;
+              }
+            }
+          });
+          
+          // Calcular el monto pagado DESPUÉS de este pago (incluyendo este pago)
+          const montoPagoActual = pago.tipo_pago === 'ambos' ? Number(pago.monto_cuota || 0) : Number(pago.monto || 0);
+          const montoPagadoDespues = Math.round((montoPagadoAntes + montoPagoActual) * 100) / 100;
+          
+          console.log(`DEBUG PDF - Mes: ${mesParaCalculo}, Total: ${montoTotalMes}, Antes: ${montoPagadoAntes}, Actual: ${montoPagoActual}, Después: ${montoPagadoDespues}`);
+          
+          // Determinar el estado basándose en el monto después de este pago
+          const diferencia = montoTotalMes - montoPagadoDespues;
+          
+          if (diferencia <= 0.01) { // Consideramos pagado si la diferencia es menor a 1 centavo
+            estadoCuota = 'Mes cancelado';
+          } else if (montoPagadoDespues > 0) {
+            estadoCuota = `Parcial (Falta Bs ${diferencia.toFixed(2)})`;
+          }
+        } else {
+          // Para pagos generales, usar la lógica anterior
+          if (pago.saldoPendienteCuota !== undefined) {
+            if (pago.saldoPendienteCuota === 0) {
+              estadoCuota = 'Mes cancelado';
+            } else if (pago.saldoPendienteCuota > 0) {
+              estadoCuota = `Parcial (Falta Bs ${pago.saldoPendienteCuota.toFixed(2)})`;
+            }
+          } else {
+            estadoCuota = 'Mes cancelado';
+          }
+        }
+        
         bodyRows.push([
           pago.fecha_pago ? pago.fecha_pago.slice(0, 10) : '',
           pago.mes,
@@ -396,10 +456,29 @@ const Compromiso = () => {
           pago.forma_pago || '',
           pago.detalle,
           pago.observacion || 'ninguna observación',
-          pago.saldoPendienteCuota === 0 ? 'Pagado' : pago.saldoPendienteCuota < pago.monto_cuota ? `Parcial (Falta Bs ${pago.saldoPendienteCuota})` : 'Pendiente'
+          estadoCuota
         ]);
       }
+      
       if (parseFloat(pago.monto_material) > 0) {
+        // Determinar estado del material
+        let estadoMaterial = 'Pendiente';
+        if (pago.saldoPendienteMaterial !== undefined) {
+          if (pago.saldoPendienteMaterial === 0) {
+            estadoMaterial = 'Material cancelado';
+          } else if (pago.saldoPendienteMaterial > 0) {
+            estadoMaterial = `Parcial (Falta Bs ${pago.saldoPendienteMaterial.toFixed(2)})`;
+          }
+        } else {
+          // Si no hay saldoPendienteMaterial, verificar si el monto cubre el total esperado
+          if (parseFloat(pago.monto_material) >= montoEsperadoMaterial) {
+            estadoMaterial = 'Material cancelado';
+          } else {
+            const faltante = montoEsperadoMaterial - parseFloat(pago.monto_material);
+            estadoMaterial = `Parcial (Falta Bs ${faltante.toFixed(2)})`;
+          }
+        }
+        
         bodyRows.push([
           pago.fecha_pago ? pago.fecha_pago.slice(0, 10) : '',
           pago.mes,
@@ -409,11 +488,19 @@ const Compromiso = () => {
           pago.forma_pago || '',
           pago.detalle,
           pago.observacion || 'ninguna observación',
-          pago.saldoPendienteMaterial === 0 ? 'Pagado' : pago.saldoPendienteMaterial < pago.monto_material ? `Parcial (Falta Bs ${pago.saldoPendienteMaterial})` : 'Pendiente'
+          estadoMaterial
         ]);
       }
+      
       // Si solo hay un monto (por compatibilidad), mostrar como antes
       if (bodyRows.length === 0) {
+        let estado = 'Pendiente';
+        if (saldoPendiente === 0) {
+          estado = pago.tipo_pago === 'cuota' ? 'Mes cancelado' : 'Material cancelado';
+        } else if (saldoPendiente > 0 && saldoPendiente < parseFloat(pago.monto)) {
+          estado = `Parcial (Falta Bs ${saldoPendiente.toFixed(2)})`;
+        }
+        
         bodyRows.push([
           pago.fecha_pago ? pago.fecha_pago.slice(0, 10) : '',
           pago.mes,
@@ -423,7 +510,7 @@ const Compromiso = () => {
           pago.forma_pago || '',
           pago.detalle,
           pago.observacion || 'ninguna observación',
-          saldoPendiente === 0 ? 'Pagado' : saldoPendiente < pago.monto ? `Parcial (Falta Bs ${saldoPendiente})` : 'Pendiente'
+          estado
         ]);
       }
       autoTable(doc, {
@@ -458,6 +545,12 @@ const Compromiso = () => {
       doc.text('Firma del encargado', columna1X + 15, firmaTextoY);
       doc.text('Firma del responsable', columna2X + 10, firmaTextoY);
       
+      // Agregar CI del pagador debajo de la firma del responsable
+      if (pago.nit_ci) {
+        doc.setFontSize(9);
+        doc.text(`CI: ${pago.nit_ci}`, columna2X + 20, firmaTextoY + 8);
+      }
+      
       doc.save(`comprobante_pago_${estudiante.nombre}_${pago.mes}_${pago.anio}.pdf`);
     };
   };
@@ -481,6 +574,8 @@ const Compromiso = () => {
 
   const limpiarSeleccionMeses = () => {
     setMesesSeleccionados([]);
+    setMontoEditable('');
+    setModoEdicionMonto(false);
   };
 
   // Función para calcular el resumen correcto del compromiso
@@ -552,16 +647,19 @@ const Compromiso = () => {
   const mesEstaPagado = (mes) => {
     if (!pagos || pagos.length === 0) return false;
     
-    // Buscar pagos que incluyan este mes
+    // Buscar pagos que incluyan este mes (solo cuota o ambos)
     return pagos.some(pago => {
-      if (pago.mes && pago.mes.includes(',')) {
-        // Si el mes contiene comas, es un pago múltiple
-        const mesesPago = pago.mes.split(',');
-        return mesesPago.includes(mes);
-      } else {
-        // Pago individual
-        return pago.mes === mes;
+      if (pago.tipo_pago === 'cuota' || pago.tipo_pago === 'ambos') {
+        if (pago.mes && pago.mes.includes(',')) {
+          // Si el mes contiene comas, es un pago múltiple (legacy)
+          const mesesPago = pago.mes.split(',').map(m => m.trim());
+          return mesesPago.includes(mes);
+        } else {
+          // Pago individual (nuevo formato)
+          return pago.mes === mes;
+        }
       }
+      return false;
     });
   };
 
@@ -582,15 +680,22 @@ const Compromiso = () => {
     let montoPagado = 0;
     
     pagos.forEach(pago => {
-      if (pago.mes && pago.mes.includes(',')) {
-        // Pago múltiple - dividir el monto entre los meses
-        const mesesPago = pago.mes.split(',').map(m => m.trim());
-        if (mesesPago.includes(mes)) {
-          montoPagado += Number(pago.monto) / mesesPago.length;
+      // Solo considerar pagos de cuota o ambos
+      if (pago.tipo_pago === 'cuota' || pago.tipo_pago === 'ambos') {
+        if (pago.mes && pago.mes.includes(',')) {
+          // Pago múltiple (legacy) - dividir el monto entre los meses
+          const mesesPago = pago.mes.split(',').map(m => m.trim());
+          if (mesesPago.includes(mes)) {
+            // Si es tipo 'ambos', usar monto_cuota; si es 'cuota', usar monto
+            const montoAPagar = pago.tipo_pago === 'ambos' ? Number(pago.monto_cuota || 0) : Number(pago.monto || 0);
+            montoPagado += montoAPagar / mesesPago.length;
+          }
+        } else if (pago.mes === mes) {
+          // Pago individual (nuevo formato)
+          // Si es tipo 'ambos', usar monto_cuota; si es 'cuota', usar monto
+          const montoAPagar = pago.tipo_pago === 'ambos' ? Number(pago.monto_cuota || 0) : Number(pago.monto || 0);
+          montoPagado += montoAPagar;
         }
-      } else if (pago.mes === mes) {
-        // Pago individual
-        montoPagado += Number(pago.monto);
       }
     });
     
@@ -638,6 +743,30 @@ const Compromiso = () => {
     }, 0);
   };
 
+  // Función para obtener el monto a usar (editable o calculado)
+  const obtenerMontoFinal = () => {
+    if (modoEdicionMonto && montoEditable !== '') {
+      return parseFloat(montoEditable) || 0;
+    }
+    return calcularMontoMesesSeleccionados();
+  };
+
+  // Función para alternar entre modo automático y manual
+  const toggleModoEdicionMonto = () => {
+    if (!modoEdicionMonto) {
+      // Cambiar a modo manual: establecer el monto calculado como base
+      setMontoEditable(calcularMontoMesesSeleccionados().toString());
+    }
+    setModoEdicionMonto(!modoEdicionMonto);
+  };
+
+  // Actualizar monto editable cuando cambian los meses seleccionados (solo en modo automático)
+  useEffect(() => {
+    if (!modoEdicionMonto) {
+      setMontoEditable(calcularMontoMesesSeleccionados().toString());
+    }
+  }, [mesesSeleccionados, modoEdicionMonto]);
+
   const pagarMesesSeleccionados = async () => {
     if (!compromiso || mesesSeleccionados.length === 0) {
       showError('Error', 'Debe seleccionar al menos un mes para pagar');
@@ -645,7 +774,7 @@ const Compromiso = () => {
     }
 
     // Calcular el total real a pagar (cuota + material)
-    const montoCuota = parseFloat(pagoCuota) || 0;
+    const montoCuota = obtenerMontoFinal();
     const montoMaterial = parseFloat(pagoMaterial) || 0;
     const montoTotal = montoCuota + montoMaterial;
 
@@ -663,42 +792,74 @@ const Compromiso = () => {
       let pagosExitosos = 0;
       let erroresPago = [];
 
-      // Registrar pago de cuota si hay monto
+      // Registrar pago individual para cada mes seleccionado
       if (montoCuota > 0) {
-        const detalleCuota = `Pago por ${mesesSeleccionados.length} mes(es): ${mesesSeleccionados.join(', ')} - Cuota: Bs ${montoCuota} - ${fechaHoy}`;
+        // Calcular cómo distribuir el monto entre los meses seleccionados
+        let montoRestante = montoCuota;
         
-        const pagoCuotaData = {
-          id_compromiso: compromiso.id,
-          fecha_pago: fechaHoy,
-          monto: montoCuota,
-          tipo_pago: 'cuota',
-          detalle: detalleCuota,
-          mes: mesesSeleccionados.join(','),
-          anio: anioActual,
-          forma_pago: formaPago || 'Efectivo',
-          observacion: observacionPago.trim() || 'Pago por meses específicos',
-          numero_comprobante: numeroComprobante.trim() || null,
-          nit_ci: nitCi.trim() || null
-        };
-
-        try {
-          const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
-            method: 'POST',
-            headers: { 
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${token}`
-            },
-            body: JSON.stringify(pagoCuotaData)
-          });
-
-          if (response.ok) {
-            pagosExitosos++;
+        for (let i = 0; i < mesesSeleccionados.length; i++) {
+          const mes = mesesSeleccionados[i];
+          let montoMes;
+          
+          if (modoEdicionMonto) {
+            // En modo manual, distribuir proporcionalmente o usar el monto restante
+            if (i === mesesSeleccionados.length - 1) {
+              // Último mes: usar todo el monto restante
+              montoMes = montoRestante;
+            } else {
+              // Calcular proporción basada en el monto pendiente/total de cada mes
+              const montoPendienteMes = obtenerMontoPendienteMes(mes) > 0 ? obtenerMontoPendienteMes(mes) : calcularMontoMes(mes);
+              const totalCalculado = calcularMontoMesesSeleccionados();
+              const proporcion = totalCalculado > 0 ? montoPendienteMes / totalCalculado : 1 / mesesSeleccionados.length;
+              montoMes = Math.round(montoCuota * proporcion * 100) / 100;
+              montoRestante -= montoMes;
+            }
           } else {
-            const errorData = await response.json();
-            erroresPago.push(`Error al registrar cuota: ${errorData.message || 'Error desconocido'}`);
+            // En modo automático, usar el monto calculado normalmente
+            montoMes = obtenerMontoPendienteMes(mes) > 0 ? obtenerMontoPendienteMes(mes) : calcularMontoMes(mes);
           }
-        } catch (error) {
-          erroresPago.push(`Error de conexión al registrar cuota: ${error.message}`);
+          
+          const detalleCuota = `Pago de ${mes} - Cuota: Bs ${montoMes} - ${fechaHoy}`;
+          
+          const pagoCuotaData = {
+            id_compromiso: compromiso.id,
+            fecha_pago: fechaHoy,
+            monto: montoMes,
+            tipo_pago: 'cuota',
+            detalle: detalleCuota,
+            mes: mes,
+            anio: anioActual,
+            forma_pago: formaPago || 'Efectivo',
+            observacion: observacionPago.trim() || `Pago de ${mes}`,
+            numero_comprobante: numeroComprobante.trim() || null,
+            nit_ci: nitCi.trim() || null
+          };
+
+          try {
+            const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
+              method: 'POST',
+              headers: { 
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+              },
+              body: JSON.stringify(pagoCuotaData)
+            });
+
+            if (response.ok) {
+              const responseData = await response.json();
+              pagosExitosos++;
+              
+              // Verificar si el compromiso fue marcado como concluido
+              if (responseData.compromiso_concluido) {
+                showSuccess('¡Compromiso Concluido!', 'El compromiso económico ha sido marcado como CONCLUIDO al completar todos los pagos.');
+              }
+            } else {
+              const errorData = await response.json();
+              erroresPago.push(`Error al registrar cuota de ${mes}: ${errorData.message || 'Error desconocido'}`);
+            }
+          } catch (error) {
+            erroresPago.push(`Error de conexión al registrar cuota de ${mes}: ${error.message}`);
+          }
         }
       }
 
@@ -731,7 +892,13 @@ const Compromiso = () => {
           });
 
           if (response.ok) {
+            const responseData = await response.json();
             pagosExitosos++;
+            
+            // Verificar si el compromiso fue marcado como concluido
+            if (responseData.compromiso_concluido) {
+              showSuccess('¡Compromiso Concluido!', 'El compromiso económico ha sido marcado como CONCLUIDO al completar todos los pagos.');
+            }
           } else {
             const errorData = await response.json();
             erroresPago.push(`Error al registrar material: ${errorData.message || 'Error desconocido'}`);
@@ -745,21 +912,51 @@ const Compromiso = () => {
       if (pagosExitosos > 0) {
         showSuccess('Éxito', `${pagosExitosos} pago(s) registrado(s) exitosamente por un total de Bs ${montoTotal.toFixed(2)}`);
         
+        // Generar PDF automáticamente con los datos del pago
+        const pagoParaPDF = {
+          fecha_pago: new Date().toISOString().slice(0, 10),
+          mes: mesesSeleccionados.join(', '),
+          anio: new Date().getFullYear(),
+          monto_cuota: montoCuota,
+          monto_material: parseFloat(pagoMaterial) || 0,
+          monto: montoTotal,
+          forma_pago: formaPago || 'Efectivo',
+          detalle: `Pago de ${mesesSeleccionados.length} mes(es): ${mesesSeleccionados.join(', ')}`,
+          observacion: observacionPago || 'ninguna observación',
+          numero_comprobante: numeroComprobante || 'No especificado',
+          nit_ci: nitCi || 'No especificado',
+          tipo_pago: montoCuota > 0 && parseFloat(pagoMaterial) > 0 ? 'ambos' : (montoCuota > 0 ? 'cuota' : 'material')
+        };
+        
+        // Calcular saldos pendientes correctamente
+        const montoEsperadoCuota = compromiso ? Math.round((compromiso.total_cuotas / 10) * 100) / 100 : 0;
+        const montoEsperadoMaterial = compromiso ? compromiso.total_material : 400;
+        
+        const saldoPendienteCuota = Math.max(0, montoEsperadoCuota - montoCuota);
+        const saldoPendienteMaterial = Math.max(0, montoEsperadoMaterial - parseFloat(pagoMaterial || 0));
+        
+        // Agregar saldos pendientes al objeto de pago para el PDF
+        pagoParaPDF.saldoPendienteCuota = saldoPendienteCuota;
+        pagoParaPDF.saldoPendienteMaterial = saldoPendienteMaterial;
+        
+        generarPDFPago(pagoParaPDF, form, saldoPendienteCuota);
+        
         // Limpiar formulario
         setMesesSeleccionados([]);
-        setPagoCuota('');
         setPagoMaterial('');
         setObservacionPago('');
         setNumeroComprobante('');
         setNitCi('');
         setFormaPago('');
+        setMontoEditable('');
+        setModoEdicionMonto(false);
         
         // Cerrar modal
         setMostrarModalPago(false);
         
         // Recargar datos del compromiso sin resetear el estudiante seleccionado
-        if (compromiso && compromiso.id_inscripcion) {
-          await cargarCompromiso(compromiso.id_inscripcion);
+        if (inscripcionSeleccionada && inscripcionSeleccionada.id) {
+          await cargarCompromiso(inscripcionSeleccionada.id);
         }
       }
 
@@ -858,9 +1055,9 @@ const Compromiso = () => {
       if (response.ok && result.success) {
         showSuccess('Comprobante subido exitosamente');
         cerrarModalSubir();
-        // Recargar los pagos para actualizar la tabla
-        if (form.id) {
-          cargarCompromiso(form.id);
+        // Recargar los pagos para actualizar la tabla manteniendo el estudiante seleccionado
+        if (inscripcionSeleccionada && inscripcionSeleccionada.id) {
+          cargarCompromiso(inscripcionSeleccionada.id);
         }
       } else {
         showError(result.error || 'Error al subir el comprobante');
@@ -1042,7 +1239,17 @@ const Compromiso = () => {
                             </small>
                           </p>
                           {inscripcion.tiene_compromiso ? (
-                            <span className="badge bg-success">Con compromiso</span>
+                            <span className={`badge ${
+                              inscripcion.estado_compromiso === 'concluido' ? 'bg-success' :
+                              inscripcion.estado_compromiso === 'activo' ? 'bg-primary' :
+                              inscripcion.estado_compromiso === 'cancelado' ? 'bg-warning' :
+                              inscripcion.estado_compromiso === 'retirado' ? 'bg-danger' : 'bg-secondary'
+                            }`}>
+                              {inscripcion.estado_compromiso === 'concluido' ? 'CONCLUIDO' :
+                               inscripcion.estado_compromiso === 'activo' ? 'ACTIVO' :
+                               inscripcion.estado_compromiso === 'cancelado' ? 'CANCELADO' :
+                               inscripcion.estado_compromiso === 'retirado' ? 'RETIRADO' : 'CON COMPROMISO'}
+                            </span>
                           ) : (
                             <span className="badge bg-warning">Sin compromiso</span>
                           )}
@@ -1157,10 +1364,24 @@ const Compromiso = () => {
                     <div className="card-body">
                       <h5 className="card-title mb-3">Compromiso Económico Registrado</h5>
                       <div className="row g-3 align-items-center">
-                        <div className="col-md-6">
+                        <div className="col-md-4">
+                          <strong>Estado del compromiso:</strong> 
+                          <span className={`badge ms-2 ${
+                            compromiso.estado_compromiso === 'concluido' ? 'bg-success' :
+                            compromiso.estado_compromiso === 'activo' ? 'bg-primary' :
+                            compromiso.estado_compromiso === 'cancelado' ? 'bg-warning' :
+                            compromiso.estado_compromiso === 'retirado' ? 'bg-danger' : 'bg-secondary'
+                          }`} style={{ fontSize: '0.9em' }}>
+                            {compromiso.estado_compromiso === 'concluido' ? 'CONCLUIDO' :
+                             compromiso.estado_compromiso === 'activo' ? 'ACTIVO' :
+                             compromiso.estado_compromiso === 'cancelado' ? 'CANCELADO' :
+                             compromiso.estado_compromiso === 'retirado' ? 'RETIRADO' : 'SIN ESTADO'}
+                          </span>
+                        </div>
+                        <div className="col-md-4">
                           <strong>Beca:</strong> {compromiso.id_beca ? getBecaEstudiante(compromiso.id_beca)?.descripcion : 'Sin beca'}
                         </div>
-                        <div className="col-md-6">
+                        <div className="col-md-4">
                           <strong>Descuento aplicado:</strong> {compromiso.descuento_aplicado * 100}%
                         </div>
                         <div className="col-md-4">
@@ -1408,8 +1629,32 @@ const Compromiso = () => {
                           const montoEsperado = tieneDescuento
                             ? Math.round(montoBaseSinDescuento * (1 - compromiso.descuento_aplicado) * 100) / 100
                             : Math.round(montoBaseSinDescuento * 100) / 100;
-                          const pagosMes = pagos.filter(p => p.tipo_pago === 'cuota' && p.mes === mes);
-                          const montoPagado = pagosMes.reduce((sum, p) => sum + Number(p.monto), 0);
+                          const pagosMes = pagos.filter(p => {
+                            if (p.tipo_pago !== 'cuota' && p.tipo_pago !== 'ambos') return false;
+                            // Verificar si el mes está incluido en el pago (maneja tanto pagos individuales como múltiples)
+                            const mesesPago = p.mes.split(',').map(m => m.trim());
+                            return mesesPago.includes(mes);
+                          });
+                          const montoPagado = pagosMes.reduce((sum, p) => {
+                            // Obtener los meses del pago
+                            const mesesPago = p.mes.split(',').map(m => m.trim());
+                            const cantidadMeses = mesesPago.length;
+                            
+                            // Si es tipo 'ambos', usar monto_cuota; si es 'cuota', usar monto
+                            let montoPago;
+                            if (p.tipo_pago === 'ambos') {
+                              montoPago = Number(p.monto_cuota || 0);
+                            } else {
+                              montoPago = Number(p.monto || 0);
+                            }
+                            
+                            // Si el pago cubre múltiples meses, dividir el monto
+                            if (cantidadMeses > 1) {
+                              montoPago = montoPago / cantidadMeses;
+                            }
+                            
+                            return sum + montoPago;
+                          }, 0);
                           const saldoPendiente = Math.max(montoEsperado - montoPagado, 0);
                           let estado = '';
                           let color = '';
@@ -1436,8 +1681,15 @@ const Compromiso = () => {
                         {/* Fila para material didáctico */}
                         {(() => {
                           const montoEsperado = compromiso.total_material || 400;
-                          const pagosMaterial = pagos.filter(p => p.tipo_pago === 'material');
-                          const montoPagado = pagosMaterial.reduce((sum, p) => sum + Number(p.monto), 0);
+                          const pagosMaterial = pagos.filter(p => p.tipo_pago === 'material' || p.tipo_pago === 'ambos');
+                          const montoPagado = pagosMaterial.reduce((sum, p) => {
+                            // Si es tipo 'ambos', usar monto_material; si es 'material', usar monto
+                            if (p.tipo_pago === 'ambos') {
+                              return sum + Number(p.monto_material || 0);
+                            } else {
+                              return sum + Number(p.monto || 0);
+                            }
+                          }, 0);
                           const saldoPendiente = Math.max(montoEsperado - montoPagado, 0);
                           let estado = '';
                           let color = '';
@@ -1894,7 +2146,7 @@ const Compromiso = () => {
                             </h6>
                             <div className="row">
                               <div className="col-md-6">
-                                <strong>Total a pagar:</strong> Bs {((parseFloat(pagoCuota) || 0) + (parseFloat(pagoMaterial) || 0)).toFixed(2)}
+                                <strong>Total a pagar:</strong> Bs {(obtenerMontoFinal() + (parseFloat(pagoMaterial) || 0)).toFixed(2)}
                               </div>
                               <div className="col-md-6">
                                 <strong>Meses seleccionados:</strong> {mesesSeleccionados.join(', ')}
@@ -1908,14 +2160,34 @@ const Compromiso = () => {
                           <div className="row">
                             <div className="col-md-6">
                               <div className="mb-3">
-                                <label className="form-label fw-bold">Monto mensualidad</label>
+                                <label className="form-label fw-bold">
+                                  Monto mensualidad
+                                  <button
+                                    type="button"
+                                    className={`btn btn-sm ms-2 ${modoEdicionMonto ? 'btn-warning' : 'btn-outline-secondary'}`}
+                                    onClick={toggleModoEdicionMonto}
+                                    title={modoEdicionMonto ? 'Cambiar a modo automático' : 'Cambiar a modo manual'}
+                                  >
+                                    <i className={`fas ${modoEdicionMonto ? 'fa-edit' : 'fa-calculator'} me-1`}></i>
+                                    {modoEdicionMonto ? 'Manual' : 'Auto'}
+                                  </button>
+                                </label>
                                 <input
                                   type="number"
-                                  className="form-control"
-                                  value={pagoCuota || calcularMontoMesesSeleccionados()}
-                                  onChange={(e) => setPagoCuota(e.target.value)}
+                                  className={`form-control ${modoEdicionMonto ? '' : 'bg-light'}`}
+                                  value={modoEdicionMonto ? montoEditable : calcularMontoMesesSeleccionados()}
+                                  onChange={(e) => setMontoEditable(e.target.value)}
+                                  readOnly={!modoEdicionMonto}
                                   placeholder="100"
+                                  step="0.01"
+                                  min="0"
                                 />
+                                <small className="text-muted">
+                                  {modoEdicionMonto 
+                                    ? 'Modo manual: Puedes editar el monto libremente' 
+                                    : 'Modo automático: Monto calculado según los meses seleccionados'
+                                  }
+                                </small>
                               </div>
                               <div className="mb-3">
                                 <label className="form-label fw-bold">Forma de pago</label>
@@ -1993,7 +2265,7 @@ const Compromiso = () => {
                             disabled={mesesSeleccionados.length === 0}
                           >
                             <i className="fas fa-check me-2"></i>
-                            Confirmar Pago de {mesesSeleccionados.length} Mes{mesesSeleccionados.length > 1 ? 'es' : ''} - Bs {((parseFloat(pagoCuota) || 0) + (parseFloat(pagoMaterial) || 0)).toFixed(2)}
+                            Confirmar Pago de {mesesSeleccionados.length} Mes{mesesSeleccionados.length > 1 ? 'es' : ''} - Bs {(obtenerMontoFinal() + (parseFloat(pagoMaterial) || 0)).toFixed(2)}
                           </button>
                         </div>
                       )}

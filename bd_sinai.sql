@@ -3,7 +3,7 @@
 -- https://www.phpmyadmin.net/
 --
 -- Servidor: 127.0.0.1
--- Tiempo de generación: 30-07-2025 a las 15:41:44
+-- Tiempo de generación: 02-08-2025 a las 21:33:12
 -- Versión del servidor: 10.4.32-MariaDB
 -- Versión de PHP: 8.2.12
 
@@ -62,7 +62,8 @@ INSERT INTO `becas` (`id`, `descripcion`, `descuento`) VALUES
 (1, 'Beca por excelencia', 50.00),
 (2, 'Beca salud', 40.00),
 (3, 'Beca Hermanos', 20.00),
-(4, 'Sin beca', 0.00);
+(5, 'Sin beca', 0.00),
+(6, 'Beca familiar', 25.00);
 
 -- --------------------------------------------------------
 
@@ -81,7 +82,9 @@ CREATE TABLE `bloque` (
 
 INSERT INTO `bloque` (`id`, `descripcion`) VALUES
 (1, 'AV-VENEZUELA'),
-(2, 'AV CASTILLO');
+(2, 'AV CASTILLO'),
+(3, 'AV LOPEZ'),
+(4, 'AV. GALINDO');
 
 -- --------------------------------------------------------
 
@@ -103,7 +106,10 @@ INSERT INTO `bloque_curso` (`id`, `bloque_id`, `curso_id`) VALUES
 (1, 1, 1),
 (2, 2, 2),
 (3, 1, 4),
-(4, 1, 5);
+(4, 1, 5),
+(5, 1, 2),
+(6, 3, 6),
+(7, 4, 7);
 
 -- --------------------------------------------------------
 
@@ -131,9 +137,9 @@ CREATE TABLE `compromiso_economico` (
 --
 
 INSERT INTO `compromiso_economico` (`id`, `id_estudiante`, `inscripcion_id`, `id_beca`, `meses_beca`, `total_cuotas`, `total_material`, `total_general`, `cuotas`, `descuento_aplicado`, `fecha_creacion`, `observacion`) VALUES
-(15, 5, 10, 3, 'febrero,marzo,abril,mayo,junio,julio,agosto,septiembre,octubre,noviembre', 3200.00, 400.00, 3600.00, 10, 20.00, '2025-07-29', NULL),
-(16, 5, 11, 3, 'febrero,marzo,abril,mayo,junio,julio', 3200.00, 400.00, 3600.00, 10, 20.00, '2025-07-29', NULL),
-(17, 5, 12, 3, 'febrero,agosto,abril', 3200.00, 400.00, 3600.00, 10, 20.00, '2025-07-29', NULL);
+(21, 5, 21, 3, 'abril,agosto,mayo', 1880.00, 400.00, 2280.00, 10, 0.20, '2025-07-30', NULL),
+(22, 6, 22, 2, 'febrero,marzo,abril,mayo,junio,julio,agosto,septiembre,octubre,noviembre', 2400.00, 400.00, 2800.00, 10, 0.40, '2025-08-02', NULL),
+(23, 5, 23, 3, 'febrero,junio,octubre', 3760.00, 400.00, 4160.00, 10, 0.20, '2025-08-02', NULL);
 
 -- --------------------------------------------------------
 
@@ -183,7 +189,9 @@ INSERT INTO `curso` (`id`, `nivel_id`, `nombre`) VALUES
 (2, 2, 'abejitas'),
 (3, 3, 'ALCONES'),
 (4, 3, 'A - ALCONE'),
-(5, 3, 'B - BIZONT');
+(5, 3, 'B - BIZONT'),
+(6, 1, 'MARANATA'),
+(7, 4, 'INICIANTES');
 
 -- --------------------------------------------------------
 
@@ -260,7 +268,8 @@ CREATE TABLE `estudiantes` (
 --
 
 INSERT INTO `estudiantes` (`id`, `codigo_estudiante`, `nombre`, `apellido_paterno`, `apellido_materno`, `ci_estudiante`, `fecha_nacimiento`, `lugar_nacimiento`, `direccion`, `genero`, `nombre_padre`, `apellido_padre`, `ci_padre`, `profesion_padre`, `lugar_trabajo_padre`, `telefono_domicilio_padre`, `telefono_oficina_padre`, `telefono_celular_padre`, `nombre_madre`, `apellido_madre`, `ci_madre`, `profesion_madre`, `lugar_trabajo_madre`, `telefono_domicilio_madre`, `telefono_oficina_madre`, `telefono_celular_madre`, `autorizado1_nombre`, `autorizado1_telefono`, `autorizado2_nombre`, `autorizado2_telefono`, `evaluacion_psicologica`, `seguro_medico`, `alergias`, `vacunas`, `estado_id`, `fecha_creacion`, `fecha_actualizacion`, `estado`) VALUES
-(5, 'C2025-004', 'wilson', 'Pérez', 'Vargas', '2345678', '1999-08-22', 'COCHABAMBA', 'Junin y Aroma', 'M', 'Oscar', 'Fernández', '67958901', 'Mecánico', 'Mercado', '2345678', '', '71234567', 'Lucía', 'gutierrez', '9876543', 'ama de casa', 'Hospital', '8765432', '65453345', '67879809', 'Tía Ana', '76767676', 'Tío Luis', '78787878', 'Aprobada', 'sus', 'Ninguna', 'Completas', 1, '2025-07-29 13:06:17', '2025-07-29 13:09:54', 'activo');
+(5, 'C2025-004', 'wilson', 'Pérez', 'Vargas', '2345678', '1999-08-22', 'COCHABAMBA', 'Junin y Aroma', 'M', 'Oscar', 'Fernández', '67958901', 'Mecánico', 'Mercado', '2345678', '', '71234567', 'Lucía', 'gutierrez', '9876543', 'ama de casa', 'Hospital', '8765432', '65453345', '67879809', 'Tía Ana', '76767676', 'Tío Luis', '78787878', 'Aprobada', 'sus', 'Ninguna', 'Completas', 1, '2025-07-29 13:06:17', '2025-08-02 15:32:32', 'inactivo'),
+(6, NULL, 'Alex', 'Quiroz', 'Morales', '76767689', '2009-09-20', 'COCHABAMBA', 'ZONA SUR', 'M', 'FERNANDO', 'QUIROZ', '57655645', 'AYUDANTE', 'OBRA', '', '', '67968909', 'SOFIA', 'MORALEZ', '45346590', 'SECRETARIA', 'OFICINA', '', '', '67867898', 'TIA LUCIA', '34343434', 'TIO JUAN', '45653454', 'NINGUNA', 'SUS', 'NINGUNA', 'COMPLETAS', 1, '2025-07-30 09:50:56', '2025-07-30 09:50:56', 'activo');
 
 -- --------------------------------------------------------
 
@@ -292,7 +301,81 @@ INSERT INTO `ingresos` (`id`, `monto`, `fecha`, `rubro`, `detalle`, `estudiante_
 (44, 50.00, '2025-07-29', 'cuotas_material', 'Pago registrado el 2025-07-29: Bs 50 por la mensualidad de febrero.', 5, 'Efectivo', NULL, NULL),
 (45, 6.00, '2025-07-30', 'ventas_productos', 'Venta de 3 PILFRUT NARANJA a Bs 2.00 c/u', NULL, 'QR', '2', NULL),
 (46, 60.00, '2025-07-30', 'cuotas_material', 'Pago registrado el 2025-07-30: Bs 60 por la mensualidad de febrero.', 5, 'Efectivo', NULL, NULL),
-(47, 125.00, '2025-07-30', 'ventas_productos', 'Venta de 5 AGENDA a Bs 25.00 c/u', 5, 'Efectivo', '2', NULL);
+(47, 125.00, '2025-07-30', 'ventas_productos', 'Venta de 5 AGENDA a Bs 25.00 c/u', 5, 'Efectivo', '2', NULL),
+(48, 25.00, '2025-07-30', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', 5, 'Efectivo', '2', NULL),
+(49, 2.00, '2025-07-30', 'ventas_productos', 'Venta de 1 PILFRUT NARANJA a Bs 2.00 c/u', 5, 'Efectivo', '2', NULL),
+(50, 4.00, '2025-07-30', 'ventas_productos', 'Venta de 2 PILFRUT NARANJA a Bs 2.00 c/u', 5, 'Efectivo', '2', NULL),
+(51, 25.00, '2025-07-30', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', 5, 'QR', '2', NULL),
+(52, 2.00, '2025-07-30', 'ventas_productos', 'Venta de 1 PILFRUT NARANJA a Bs 2.00 c/u', 5, 'QR', '2', NULL),
+(53, 25.00, '2025-07-30', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', 5, 'Efectivo', '2', NULL),
+(54, 2.00, '2025-07-30', 'ventas_productos', 'Venta de 1 PILFRUT NARANJA a Bs 2.00 c/u', 5, 'Efectivo', '2', NULL),
+(55, 8.00, '2025-07-30', 'ventas_productos', 'Venta de 4 PILFRUT NARANJA a Bs 2.00 c/u', NULL, 'Efectivo', '2', NULL),
+(56, 6.00, '2025-07-30', 'ventas_productos', 'Venta de 3 PILFRUT NARANJA a Bs 2.00 c/u', 6, 'QR', '2', NULL),
+(57, 25.00, '2025-07-30', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', 6, 'Efectivo', '2', NULL),
+(58, 4.00, '2025-07-30', 'ventas_productos', 'Venta de 2 PILFRUT NARANJA a Bs 2.00 c/u', NULL, 'Efectivo', '2', NULL),
+(59, 25.00, '2025-07-30', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', NULL, 'Efectivo', '2', NULL),
+(60, 6.00, '2025-07-30', 'ventas_productos', 'Venta de 3 PILFRUT NARANJA a Bs 2.00 c/u', NULL, 'Efectivo', '2', 'Compra realizada el 30/7/2025, 10:15:32 - Producto: PILFRUT NARANJA - Cantidad: 3 - Total: Bs 6.00 - Pagado con: Efectivo'),
+(61, 25.00, '2025-07-30', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', NULL, 'Efectivo', '2', 'Compra realizada el 30/7/2025, 10:15:32 - Producto: AGENDA - Cantidad: 1 - Total: Bs 25.00 - Pagado con: Efectivo'),
+(62, 6.00, '2025-07-30', 'ventas_productos', 'Venta de 3 PILFRUT NARANJA a Bs 2.00 c/u', NULL, 'Efectivo', '2', 'Compra realizada el 30/7/2025, 10:29:42 - Producto: PILFRUT NARANJA - Cantidad: 3 - Total: Bs 6.00 - Pagado con: Efectivo'),
+(63, 25.00, '2025-07-30', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', NULL, 'Efectivo', '2', 'Compra realizada el 30/7/2025, 10:37:01 - Producto: AGENDA - Cantidad: 1 - Total: Bs 25.00 - Pagado con: Efectivo'),
+(64, 160.00, '2025-07-30', 'cuotas_material', 'Pago registrado el 2025-07-30: Bs 160 por la mensualidad de febrero.', 6, 'Efectivo', NULL, NULL),
+(65, 2280.00, '2025-07-30', 'cuotas_material', 'Pago completo registrado el 2025-07-30: Bs 2280 por todo lo pendiente (cuotas: Bs 1880 + material: Bs 400).', 5, 'Efectivo', NULL, NULL),
+(66, 2280.00, '2025-07-30', 'cuotas_material', 'Pago completo registrado el 2025-07-30: Bs 2280 por todo lo pendiente (cuotas: Bs 1880 + material: Bs 400).', 5, 'Transferencia', NULL, NULL),
+(67, 560.00, '2025-07-30', 'cuotas_material', 'Pago de meses específicos registrado el 2025-07-30: Bs 560 por los meses: Febrero, Marzo, Abril.', 5, 'Efectivo', NULL, NULL),
+(68, 50.00, '2025-07-30', 'cuotas_material', 'Pago registrado el 2025-07-30: Bs 50 por la mensualidad de mayo.', 5, 'QR', NULL, NULL),
+(69, 150.00, '2025-07-30', 'cuotas_material', 'Pago de meses específicos registrado el 2025-07-30: Bs 150 por los meses: Mayo (Bs 150).', 5, 'Efectivo', NULL, NULL),
+(70, 160.00, '2025-07-30', 'cuotas_material', 'Pago de meses específicos registrado el 2025-07-30: Bs 160 por los meses: Junio (Bs 160).', 5, 'Efectivo', NULL, NULL),
+(71, 50.00, '2025-07-30', 'cuotas_material', 'Pago de meses específicos registrado el 2025-07-30: Bs 50 (cuotas: Bs 50, material: Bs 0) por los meses: Julio.', 5, 'Efectivo', NULL, NULL),
+(72, 200.00, '2025-07-30', 'cuotas_material', 'Pago por 1 mes(es): febrero - Cuota: Bs 200 - Material: Bs 0 - 2025-07-30', 5, 'Efectivo', NULL, NULL),
+(73, 100.00, '2025-07-30', 'cuotas_material', 'Pago por 1 mes(es): marzo - Cuota: Bs 100 - Material: Bs 0 - 2025-07-30', 5, 'Efectivo', NULL, NULL),
+(74, 100.00, '2025-07-30', 'cuotas_material', 'Pago por 1 mes(es): marzo - Cuota: Bs 100 - Material: Bs 0 - 2025-07-30', 5, 'Efectivo', NULL, NULL),
+(75, 25.00, '2025-07-31', 'ventas_productos', 'Venta de 1 AGENDA a Bs 25.00 c/u', NULL, 'Efectivo', '2', 'Compra realizada el 31/7/2025, 10:24:25 - Producto: AGENDA - Cantidad: 1 - Total: Bs 25.00 - Pagado con: Efectivo'),
+(76, 290.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): febrero - Cuota: Bs 240 - Material: Bs 50 - 2025-08-02', 6, 'QR', NULL, NULL),
+(77, 240.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): febrero - Cuota: Bs 240 - 2025-08-02', 6, 'QR', NULL, NULL),
+(78, 60.00, '2025-08-02', 'cuotas_material', 'Pago de material didáctico - Bs 60 - 2025-08-02', 6, 'QR', NULL, NULL),
+(79, 150.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): marzo - Cuota: Bs 150 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(80, 20.00, '2025-08-02', 'cuotas_material', 'Pago de material didáctico - Bs 20 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(81, 200.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): febrero - Cuota: Bs 200 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(82, 200.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): marzo - Cuota: Bs 200 - 2025-08-02', 5, 'QR', NULL, NULL),
+(83, 160.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): abril - Cuota: Bs 160 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(84, 60.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): mayo - Cuota: Bs 60 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(85, 50.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): mayo - Cuota: Bs 50 - 2025-08-02', 5, 'QR', NULL, NULL),
+(86, 250.00, '2025-08-02', 'cuotas_material', 'Pago por 2 mes(es): mayo, junio - Cuota: Bs 250 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(87, 100.00, '2025-08-02', 'cuotas_material', 'Pago de material didáctico - Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(88, 75.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): junio - Cuota: Bs 75 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(89, 200.00, '2025-08-02', 'cuotas_material', 'Pago por 1 mes(es): febrero - Cuota: Bs 200 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(90, 360.00, '2025-08-02', 'cuotas_material', 'Pago por 2 mes(es): marzo, abril - Cuota: Bs 360 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(91, 400.00, '2025-08-02', 'cuotas_material', 'Pago por 2 mes(es): febrero, marzo - Cuota: Bs 400 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(92, 400.00, '2025-08-02', 'cuotas_material', 'Pago por 2 mes(es): febrero, marzo - Cuota: Bs 400 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(93, 520.00, '2025-08-02', 'cuotas_material', 'Pago por 3 mes(es): abril, mayo, junio - Cuota: Bs 520 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(94, 560.00, '2025-08-02', 'cuotas_material', 'Pago por 3 mes(es): febrero, marzo, abril - Cuota: Bs 560 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(95, 560.00, '2025-08-02', 'cuotas_material', 'Pago por 3 mes(es): febrero, marzo, abril - Cuota: Bs 560 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(96, 200.00, '2025-08-02', 'cuotas_material', 'Pago de marzo - Cuota: Bs 200 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(97, 200.00, '2025-08-02', 'cuotas_material', 'Pago de febrero - Cuota: Bs 200 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(98, 160.00, '2025-08-02', 'cuotas_material', 'Pago de abril - Cuota: Bs 160 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(99, 160.00, '2025-08-02', 'cuotas_material', 'Pago de mayo - Cuota: Bs 160 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(100, 100.00, '2025-08-02', 'cuotas_material', 'Pago de mayo - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(101, 60.00, '2025-08-02', 'cuotas_material', 'Pago de mayo - Cuota: Bs 60 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(102, 100.00, '2025-08-02', 'cuotas_material', 'Pago de junio - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(103, 100.00, '2025-08-02', 'cuotas_material', 'Pago de junio - Cuota: Bs 100 - 2025-08-02', 5, 'QR', NULL, NULL),
+(104, 150.00, '2025-08-02', 'cuotas_material', 'Pago de julio - Cuota: Bs 150 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(105, 50.00, '2025-08-02', 'cuotas_material', 'Pago de julio - Cuota: Bs 50 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(106, 100.00, '2025-08-02', 'cuotas_material', 'Pago de agosto - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(107, 60.00, '2025-08-02', 'cuotas_material', 'Pago de agosto - Cuota: Bs 60 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(108, 100.00, '2025-08-02', 'cuotas_material', 'Pago de septiembre - Cuota: Bs 100 - 2025-08-02', 5, 'QR', NULL, NULL),
+(109, 100.00, '2025-08-02', 'cuotas_material', 'Pago de septiembre - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(110, 100.00, '2025-08-02', 'cuotas_material', 'Pago de octubre - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(111, 100.00, '2025-08-02', 'cuotas_material', 'Pago de octubre - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(112, 100.00, '2025-08-02', 'cuotas_material', 'Pago de noviembre - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(113, 100.00, '2025-08-02', 'cuotas_material', 'Pago de noviembre - Cuota: Bs 100 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(114, 120.00, '2025-08-02', 'cuotas_material', 'Pago de febrero - Cuota: Bs 120 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(115, 120.00, '2025-08-02', 'cuotas_material', 'Pago de febrero - Cuota: Bs 120 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(116, 240.00, '2025-08-02', 'cuotas_material', 'Pago de marzo - Cuota: Bs 240 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(117, 240.00, '2025-08-02', 'cuotas_material', 'Pago de abril - Cuota: Bs 240 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(118, 240.00, '2025-08-02', 'cuotas_material', 'Pago de mayo - Cuota: Bs 240 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(119, 150.00, '2025-08-02', 'cuotas_material', 'Pago de material didáctico - Bs 150 - 2025-08-02', 6, 'Efectivo', NULL, NULL),
+(120, 320.00, '2025-08-02', 'cuotas_material', 'Pago de febrero - Cuota: Bs 320 - 2025-08-02', 5, 'Efectivo', NULL, NULL),
+(121, 50.00, '2025-08-02', 'cuotas_material', 'Pago de material didáctico - Bs 50 - 2025-08-02', 5, 'Efectivo', NULL, NULL);
 
 -- --------------------------------------------------------
 
@@ -310,6 +393,7 @@ CREATE TABLE `inscripciones` (
   `turno` varchar(20) DEFAULT NULL,
   `fecha_inscripcion` date DEFAULT NULL,
   `id_beca` int(11) DEFAULT NULL,
+  `meses_beca` varchar(150) DEFAULT NULL,
   `estado` varchar(20) DEFAULT 'activo',
   `fecha_creacion` datetime DEFAULT current_timestamp(),
   `fecha_actualizacion` datetime DEFAULT current_timestamp() ON UPDATE current_timestamp()
@@ -319,10 +403,10 @@ CREATE TABLE `inscripciones` (
 -- Volcado de datos para la tabla `inscripciones`
 --
 
-INSERT INTO `inscripciones` (`id`, `estudiante_id`, `codigo_estudiante`, `nivel_id`, `curso_id`, `bloque_id`, `turno`, `fecha_inscripcion`, `id_beca`, `estado`, `fecha_creacion`, `fecha_actualizacion`) VALUES
-(10, 5, 'C2025-004', 1, 1, 1, 'mañana', '2025-07-29', 1, 'activo', '2025-07-29 15:00:57', '2025-07-29 15:00:57'),
-(11, 5, 'C2025-004', 3, 5, 1, 'tarde', '2025-07-29', 3, 'activo', '2025-07-29 15:01:13', '2025-07-29 15:01:13'),
-(12, 5, 'C2025-005', 3, 4, 1, 'tarde', '2025-07-30', 3, 'activo', '2025-07-29 20:31:46', '2025-07-29 20:31:46');
+INSERT INTO `inscripciones` (`id`, `estudiante_id`, `codigo_estudiante`, `nivel_id`, `curso_id`, `bloque_id`, `turno`, `fecha_inscripcion`, `id_beca`, `meses_beca`, `estado`, `fecha_creacion`, `fecha_actualizacion`) VALUES
+(21, 5, 'C2025-001', 1, 1, 1, 'tarde', '2025-07-30', 3, 'abril,agosto,mayo', 'activo', '2025-07-30 17:14:46', '2025-07-30 17:14:46'),
+(22, 6, 'C2025-002', 3, 4, 1, 'mañana', '2025-07-30', 2, 'febrero,marzo,abril,mayo,junio,julio,agosto,septiembre,octubre,noviembre', 'activo', '2025-07-30 18:01:29', '2025-07-30 18:01:29'),
+(23, 5, 'C2025-003', 3, 5, 1, 'tarde', '2025-08-02', 3, 'febrero,junio,octubre', 'activo', '2025-08-02 15:29:54', '2025-08-02 15:29:54');
 
 -- --------------------------------------------------------
 
@@ -343,7 +427,8 @@ CREATE TABLE `nivel` (
 INSERT INTO `nivel` (`id`, `nombre`, `precio`) VALUES
 (1, 'Primario', 2000.00),
 (2, 'Kinder', 7500.00),
-(3, 'Secundario', 4000.00);
+(3, 'Secundario', 4000.00),
+(4, 'Universidad', 4500.00);
 
 -- --------------------------------------------------------
 
@@ -369,17 +454,6 @@ CREATE TABLE `pagos_realizados` (
   `fecha_subida_firmado` datetime DEFAULT NULL COMMENT 'Fecha cuando se subió el comprobante firmado',
   `subido_por` varchar(100) DEFAULT NULL COMMENT 'Usuario que subió el comprobante firmado'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
-
---
--- Volcado de datos para la tabla `pagos_realizados`
---
-
-INSERT INTO `pagos_realizados` (`id`, `id_compromiso`, `fecha_pago`, `monto`, `tipo_pago`, `detalle`, `observacion`, `mes`, `anio`, `forma_pago`, `numero_comprobante`, `nit_ci`, `pdf_original`, `pdf_firmado`, `fecha_subida_firmado`, `subido_por`) VALUES
-(18, 15, '2025-07-29', 50.00, 'cuota', 'Pago registrado el 2025-07-29: Bs 50 por la mensualidad de febrero y Bs 15 por material didáctico.', 'ninguna observación', 'febrero', 2025, 'Efectivo', '456654', '4564654', NULL, NULL, NULL, NULL),
-(19, 15, '2025-07-29', 15.00, 'material', 'Pago registrado el 2025-07-29: Bs 50 por la mensualidad de febrero y Bs 15 por material didáctico.', 'ninguna observación', 'febrero', 2025, 'Efectivo', '456654', '4564654', NULL, NULL, NULL, NULL),
-(20, 15, '2025-07-29', 15.00, 'cuota', 'Pago registrado el 2025-07-29: Bs 15 por la mensualidad de febrero.', 'ninguna observación', 'febrero', 2025, 'Efectivo', '345435', '23424', NULL, NULL, NULL, NULL),
-(21, 15, '2025-07-29', 50.00, 'cuota', 'Pago registrado el 2025-07-29: Bs 50 por la mensualidad de febrero.', 'ninguna observación', 'febrero', 2025, 'Efectivo', '123124', '23432', NULL, NULL, NULL, NULL),
-(22, 17, '2025-07-30', 60.00, 'cuota', 'Pago registrado el 2025-07-30: Bs 60 por la mensualidad de febrero.', 'ninguna observación', 'febrero', 2025, 'Efectivo', '12341234', '67676767', NULL, 'comprobante-22-1753835748157-final.pdf', '2025-07-29 20:35:48', 'wilson');
 
 -- --------------------------------------------------------
 
@@ -413,8 +487,8 @@ CREATE TABLE `productos` (
 --
 
 INSERT INTO `productos` (`id`, `almacen_id`, `nombre`, `descripcion`, `precio_unitario`, `stock`, `unidad`, `categoria`, `tipo_producto`, `fecha_registro`, `imagen`, `fecha_vencimiento`, `dias_alerta_vencimiento`, `codigo`, `proveedor`, `precio_salida`, `vendible`, `stock_inicial`) VALUES
-(57, 2, 'PILFRUT NARANJA', 'SABOR NARANJA', 1.50, 35, 'ml', 'bebidas', 'perecedero', '2025-07-29', 'imagen-1753794089342.png', '2025-08-10', 15, '40033', 'AGENCIA PIL', 2.00, 1, 50),
-(58, 3, 'AGENDA', 'COLOR ROJO', 20.00, 45, 'unidad', 'material escolar', 'no_perecedero', '2025-07-29', 'imagen-1753835914788.png', NULL, 10, '40033', 'FABEL CASTEL', 25.00, 1, 50);
+(57, 2, 'PILFRUT NARANJA', 'SABOR NARANJA', 1.50, 15, 'ml', 'bebidas', 'perecedero', '2025-07-29', 'imagen-1753794089342.png', '2025-08-10', 15, '40033', 'AGENCIA PIL', 2.00, 1, 50),
+(58, 3, 'AGENDA', 'COLOR ROJO', 20.00, 37, 'unidad', 'material escolar', 'no_perecedero', '2025-07-29', 'imagen-1753835914788.png', NULL, 10, '40033', 'FABEL CASTEL', 25.00, 1, 50);
 
 -- --------------------------------------------------------
 
@@ -457,9 +531,7 @@ CREATE TABLE `usuarios` (
 INSERT INTO `usuarios` (`id`, `usuario`, `password`, `nombre_completo`, `rol_id`) VALUES
 (1, 'wilson', '1234', 'wilson admin', 1),
 (2, 'tienda', '1234', 'Pedro', 2),
-(3, 'LicRegina', '1234', 'Regina', 3),
-(4, 'Dani', '1234', 'daniela cespedez', 2),
-(6, 'admin', '1234', 'pilfrut', 1);
+(3, 'LicRegina', '1234', 'Regina', 3);
 
 -- --------------------------------------------------------
 
@@ -486,8 +558,18 @@ CREATE TABLE `ventas` (
 --
 
 INSERT INTO `ventas` (`id`, `usuario_id`, `producto_id`, `almacen_id`, `cantidad`, `precio_venta`, `fecha`, `forma_pago`, `estudiante_id`, `observaciones`, `transaccion_id`) VALUES
-(24, 2, 57, 2, 3, 2.00, '2025-07-30 00:34:11', 'QR', NULL, NULL, '974af7d7-cefb-4565-a0e2-9fb3f149f2a2'),
-(25, 2, 58, 3, 5, 25.00, '2025-07-30 00:38:59', 'Efectivo', 5, NULL, 'a964fb9c-ee7e-4ea3-888b-4b762adb604e');
+(31, 2, 58, 3, 1, 25.00, '2025-07-30 13:59:40', 'Efectivo', 5, NULL, '943c33c2-47c4-4b25-92d8-0df61117d9e9'),
+(32, 2, 57, 2, 1, 2.00, '2025-07-30 13:59:40', 'Efectivo', 5, NULL, '943c33c2-47c4-4b25-92d8-0df61117d9e9'),
+(33, 2, 57, 2, 4, 2.00, '2025-07-30 14:07:53', 'Efectivo', NULL, NULL, '840b1c0c-0f8a-4c9f-a275-e5f3c1d88b6f'),
+(34, 2, 57, 2, 3, 2.00, '2025-07-30 14:08:00', 'QR', 6, NULL, '568a7f1d-ca14-4e72-853d-dfddcb0328a5'),
+(35, 2, 58, 3, 1, 25.00, '2025-07-30 14:08:09', 'Efectivo', 6, NULL, '6f8b65ef-352d-4dd4-af5c-0f316a082ed8'),
+(36, 2, 57, 2, 2, 2.00, '2025-07-30 14:08:46', 'Efectivo', NULL, NULL, 'cb727071-ba29-4e75-9d6b-5aebd02bff49'),
+(37, 2, 58, 3, 1, 25.00, '2025-07-30 14:08:46', 'Efectivo', NULL, NULL, 'cb727071-ba29-4e75-9d6b-5aebd02bff49'),
+(38, 2, 57, 2, 3, 2.00, '2025-07-30 14:15:32', 'Efectivo', NULL, 'Compra realizada el 30/7/2025, 10:15:32 - Producto: PILFRUT NARANJA - Cantidad: 3 - Total: Bs 6.00 - Pagado con: Efectivo', 'da97f841-dfc7-49dd-b47b-26f74e6d8fa8'),
+(39, 2, 58, 3, 1, 25.00, '2025-07-30 14:15:32', 'Efectivo', NULL, 'Compra realizada el 30/7/2025, 10:15:32 - Producto: AGENDA - Cantidad: 1 - Total: Bs 25.00 - Pagado con: Efectivo', 'da97f841-dfc7-49dd-b47b-26f74e6d8fa8'),
+(40, 2, 57, 2, 3, 2.00, '2025-07-30 14:29:42', 'Efectivo', NULL, 'Compra realizada el 30/7/2025, 10:29:42 - Producto: PILFRUT NARANJA - Cantidad: 3 - Total: Bs 6.00 - Pagado con: Efectivo', 'b954aea8-f4c4-42ed-8379-6a97c1b4aab7'),
+(41, 2, 58, 3, 1, 25.00, '2025-07-30 14:37:01', 'Efectivo', NULL, 'Compra realizada el 30/7/2025, 10:37:01 - Producto: AGENDA - Cantidad: 1 - Total: Bs 25.00 - Pagado con: Efectivo', '1dcae077-3c05-4bd7-817b-c05b1fcc20bf'),
+(42, 2, 58, 3, 1, 25.00, '2025-07-31 14:24:25', 'Efectivo', NULL, 'Compra realizada el 31/7/2025, 10:24:25 - Producto: AGENDA - Cantidad: 1 - Total: Bs 25.00 - Pagado con: Efectivo', 'bb871227-15a6-4026-a4fa-3d34ea00e270');
 
 --
 -- Índices para tablas volcadas
@@ -643,25 +725,25 @@ ALTER TABLE `almacenes`
 -- AUTO_INCREMENT de la tabla `becas`
 --
 ALTER TABLE `becas`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=5;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=7;
 
 --
 -- AUTO_INCREMENT de la tabla `bloque`
 --
 ALTER TABLE `bloque`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=3;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=5;
 
 --
 -- AUTO_INCREMENT de la tabla `bloque_curso`
 --
 ALTER TABLE `bloque_curso`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=5;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=8;
 
 --
 -- AUTO_INCREMENT de la tabla `compromiso_economico`
 --
 ALTER TABLE `compromiso_economico`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=18;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=24;
 
 --
 -- AUTO_INCREMENT de la tabla `consultas_comprobantes`
@@ -679,7 +761,7 @@ ALTER TABLE `cuentas`
 -- AUTO_INCREMENT de la tabla `curso`
 --
 ALTER TABLE `curso`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=6;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=8;
 
 --
 -- AUTO_INCREMENT de la tabla `estados_estudiante`
@@ -691,31 +773,31 @@ ALTER TABLE `estados_estudiante`
 -- AUTO_INCREMENT de la tabla `estudiantes`
 --
 ALTER TABLE `estudiantes`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=6;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=7;
 
 --
 -- AUTO_INCREMENT de la tabla `ingresos`
 --
 ALTER TABLE `ingresos`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=48;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=122;
 
 --
 -- AUTO_INCREMENT de la tabla `inscripciones`
 --
 ALTER TABLE `inscripciones`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=13;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=24;
 
 --
 -- AUTO_INCREMENT de la tabla `nivel`
 --
 ALTER TABLE `nivel`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=4;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=5;
 
 --
 -- AUTO_INCREMENT de la tabla `pagos_realizados`
 --
 ALTER TABLE `pagos_realizados`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=23;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=80;
 
 --
 -- AUTO_INCREMENT de la tabla `productos`
@@ -739,7 +821,7 @@ ALTER TABLE `usuarios`
 -- AUTO_INCREMENT de la tabla `ventas`
 --
 ALTER TABLE `ventas`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=26;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=43;
 
 --
 -- Restricciones para tablas volcadas
@@ -825,20 +907,3 @@ COMMIT;
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
 /*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
-
--- Script de migración para mover meses_beca de compromiso_economico a inscripciones
--- Ejecutar después de la estructura actual de la base de datos
-
--- 1. Agregar campo meses_beca a la tabla inscripciones
-ALTER TABLE `inscripciones` ADD COLUMN `meses_beca` varchar(100) DEFAULT NULL AFTER `id_beca`;
-
--- 2. Migrar datos existentes de compromiso_economico a inscripciones
-UPDATE inscripciones i 
-INNER JOIN compromiso_economico c ON i.id = c.inscripcion_id 
-SET i.meses_beca = c.meses_beca 
-WHERE c.meses_beca IS NOT NULL;
-
--- 3. Opcional: Eliminar el campo meses_beca de compromiso_economico después de verificar que la migración fue exitosa
--- ALTER TABLE `compromiso_economico` DROP COLUMN `meses_beca`;
-
--- Comentario: Descomenta la línea anterior solo después de verificar que todos los datos se migraron correctamente
