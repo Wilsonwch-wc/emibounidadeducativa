@@ -1464,6 +1464,7 @@ app.get('/api/ingresos-academicos', async (req, res) => {
         ce.total_cuotas,
         ce.total_material,
         ce.total_general,
+        ce.estado_compromiso,
         b.descripcion as beca_descripcion,
         b.descuento as beca_descuento
       FROM pagos_realizados pr
@@ -1800,6 +1801,179 @@ app.put('/api/productos/:id', upload.single('imagen'), async (req, res) => {
 
 // Servir imágenes de productos
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+// Endpoint para reporte de pagos de estudiantes (NUEVA ESTRUCTURA)
+app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
+  try {
+    const { anio, estado_compromiso } = req.query;
+    const yearFilter = anio || new Date().getFullYear();
+    const estadoFilter = estado_compromiso || 'todos';
+    
+    console.log('Solicitud de reporte de pagos para año:', yearFilter);
+    
+    // Obtener estudiantes con sus pagos mensuales detallados
+    const estudiantesQuery = `
+      SELECT
+        e.id as estudiante_id,
+        e.nombre,
+        e.apellido_paterno,
+        e.apellido_materno,
+        e.ci_estudiante,
+        n.nombre AS nivel_nombre,
+        ce.id AS compromiso_id,
+        ce.total_cuotas,
+        ce.total_material,
+        ce.total_general,
+        ce.estado_compromiso,
+        
+        -- Datos del material didáctico
+        md.monto_material,
+        md.monto_pagado as material_pagado,
+        md.estado as material_estado,
+        
+        -- Resumen de pagos mensuales
+        COUNT(pm.id) as total_meses,
+        SUM(CASE WHEN pm.estado = 'pagado' THEN 1 ELSE 0 END) as meses_pagados,
+        SUM(CASE WHEN pm.estado = 'parcial' THEN 1 ELSE 0 END) as meses_parciales,
+        SUM(CASE WHEN pm.estado = 'beca_completa' THEN 1 ELSE 0 END) as meses_beca_completa,
+        SUM(CASE WHEN pm.estado = 'pendiente' THEN 1 ELSE 0 END) as meses_pendientes,
+        SUM(pm.monto_pagado) as total_cuotas_pagadas,
+        SUM(pm.monto_con_descuento) as total_esperado_con_descuentos
+        
+      FROM
+        estudiantes e
+      INNER JOIN
+        compromiso_economico ce ON e.id = ce.id_estudiante
+      INNER JOIN
+        inscripciones i ON ce.inscripcion_id = i.id
+      LEFT JOIN
+        nivel n ON i.nivel_id = n.id
+      LEFT JOIN
+        material_didactico md ON ce.id = md.compromiso_id
+      LEFT JOIN
+        pagos_mensuales pm ON ce.id = pm.compromiso_id AND pm.anio = ?
+      WHERE
+        ${estadoFilter === 'todos' ? 
+          "ce.estado_compromiso IN ('activo', 'concluido', 'cancelado', 'retirado')" : 
+          "ce.estado_compromiso = ?"
+        }
+        AND YEAR(i.fecha_inscripcion) = ?
+      GROUP BY
+        e.id, ce.id, md.id
+      ORDER BY
+        e.nombre, e.apellido_paterno
+    `;
+    
+    const queryParams = estadoFilter === 'todos' ? 
+      [yearFilter, yearFilter] : 
+      [yearFilter, estadoFilter, yearFilter];
+    
+    const [estudiantes] = await pool.query(estudiantesQuery, queryParams);
+    
+    console.log('Estudiantes encontrados:', estudiantes.length);
+    
+    // Para cada estudiante, obtener el detalle mensual
+    const estudiantesConPagos = await Promise.all(estudiantes.map(async (estudiante) => {
+      const pagosDetalleQuery = `
+        SELECT
+          pm.mes,
+          pm.monto_cuota_esperado,
+          pm.tiene_beca,
+          pm.descuento_beca,
+          pm.monto_con_descuento,
+          pm.monto_pagado,
+          pm.estado,
+          pm.fecha_pago,
+          pm.observaciones
+        FROM
+          pagos_mensuales pm
+        WHERE
+          pm.compromiso_id = ? AND pm.anio = ?
+        ORDER BY
+          FIELD(pm.mes, 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre')
+      `;
+      
+      const [pagosDetalle] = await pool.query(pagosDetalleQuery, [estudiante.compromiso_id, yearFilter]);
+      
+      // Crear objeto de pagos por mes para compatibilidad con frontend
+      const pagosPorMes = {};
+      pagosDetalle.forEach(pago => {
+        const mesCapitalizado = pago.mes.charAt(0).toUpperCase() + pago.mes.slice(1);
+        pagosPorMes[mesCapitalizado] = {
+          cuota: parseFloat(pago.monto_pagado) || 0,
+          material: 0, // El material se maneja por separado
+          total: parseFloat(pago.monto_pagado) || 0,
+          estado: pago.estado,
+          tiene_beca: pago.tiene_beca,
+          descuento_beca: pago.descuento_beca,
+          monto_esperado: parseFloat(pago.monto_cuota_esperado) || 0,
+          monto_con_descuento: parseFloat(pago.monto_con_descuento) || 0,
+          fecha_pago: pago.fecha_pago,
+          observaciones: pago.observaciones
+        };
+      });
+      
+      // Calcular totales
+      const totalPagadoCuotas = parseFloat(estudiante.total_cuotas_pagadas) || 0;
+      const totalPagadoMaterial = parseFloat(estudiante.material_pagado) || 0;
+      const totalPagado = totalPagadoCuotas + totalPagadoMaterial;
+      
+      // Calcular el total esperado considerando las becas completas
+      const totalEsperadoCuotas = parseFloat(estudiante.total_esperado_con_descuentos) || 0;
+      const totalEsperadoMaterial = parseFloat(estudiante.monto_material) || 0;
+      const totalEsperado = totalEsperadoCuotas + totalEsperadoMaterial;
+      
+      // Para estudiantes con estado 'concluido', el saldo pendiente debería ser 0
+      let saldoPendiente = totalEsperado - totalPagado;
+      if (estudiante.estado_compromiso === 'concluido' && saldoPendiente < 1) {
+        saldoPendiente = 0;
+      }
+      
+      return {
+        ...estudiante,
+        nombre: `${estudiante.nombre} ${estudiante.apellido_paterno} ${estudiante.apellido_materno}`,
+        pagos_por_mes: pagosPorMes,
+        total_pagado: totalPagado,
+        total_esperado: totalEsperado,
+        saldo_pendiente: saldoPendiente,
+        estado_compromiso: estudiante.estado_compromiso,
+        
+        // Información adicional del nuevo sistema
+        resumen_pagos: {
+          meses_pagados: estudiante.meses_pagados,
+          meses_parciales: estudiante.meses_parciales,
+          meses_beca_completa: estudiante.meses_beca_completa,
+          meses_pendientes: estudiante.meses_pendientes,
+          porcentaje_completado: Math.round((estudiante.meses_pagados + estudiante.meses_beca_completa) / estudiante.total_meses * 100)
+        },
+        
+        material_didactico: {
+          monto_total: parseFloat(estudiante.monto_material) || 0,
+          monto_pagado: totalPagadoMaterial,
+          estado: estudiante.material_estado,
+          saldo_pendiente: (parseFloat(estudiante.monto_material) || 0) - totalPagadoMaterial
+        }
+      };
+    }));
+    
+    console.log('Estudiantes procesados:', estudiantesConPagos.length);
+    
+    res.json({
+      ok: true,
+      estudiantes: estudiantesConPagos,
+      total_estudiantes: estudiantesConPagos.length,
+      sistema: 'nueva_estructura' // Indicador para el frontend
+    });
+    
+  } catch (error) {
+    console.error('Error al obtener reporte de pagos:', error);
+    res.status(500).json({ 
+      ok: false, 
+      message: 'Error al obtener reporte de pagos', 
+      error: error.message 
+    });
+  }
+});
 
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, '0.0.0.0', () => {
