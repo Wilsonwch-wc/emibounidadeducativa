@@ -992,9 +992,12 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
       return res.status(400).json({ ok: false, message: 'Ya existe un compromiso económico para esta inscripción' });
     }
 
-    // Obtener los datos de la inscripción (incluyendo id_beca y meses_beca)
+    // Obtener los datos de la inscripción (incluyendo id_beca, meses_beca y costo_mensual desde nivel)
     const [inscripcion] = await pool.query(
-      'SELECT id_beca, meses_beca FROM inscripciones WHERE id = ?',
+      `SELECT i.id_beca, i.meses_beca, n.precio as costo_mensual 
+       FROM inscripciones i 
+       LEFT JOIN nivel n ON i.nivel_id = n.id 
+       WHERE i.id = ?`,
       [inscripcion_id]
     );
 
@@ -1008,7 +1011,155 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
       [id_estudiante, inscripcion_id, inscripcion[0].id_beca, inscripcion[0].meses_beca, total_cuotas, total_material, total_general, cuotas || 10, descuento_aplicado || 0, observacion || null]
     );
     
-    res.json({ ok: true, id: result.insertId, message: 'Compromiso económico registrado correctamente' });
+    const compromisoId = result.insertId;
+    
+    // --- GENERAR PAGOS MENSUALES AUTOMÁTICAMENTE ---
+    try {
+      const numeroCuotas = cuotas || 10;
+      // CORRECCIÓN: Dividir el precio del nivel entre el número de cuotas para obtener el costo mensual
+      const costoMensualOriginal = parseFloat(inscripcion[0].costo_mensual) / (cuotas || 10);
+      const anioActual = new Date().getFullYear();
+      
+      // Obtener información de la beca del compromiso económico
+      let becaInfo = { 
+        descuento: 0, 
+        meses_beca: [], 
+        porcentaje_descuento: 0 
+      };
+      
+      if (inscripcion[0].id_beca && inscripcion[0].meses_beca) {
+        // Usar la información directamente del compromiso económico
+        becaInfo.porcentaje_descuento = parseFloat(descuento_aplicado || 0) * 100; // Convertir decimal a porcentaje
+        
+        // Procesar los meses de beca (viene como string: "febrero,marzo,abril")
+        const mesesBecaArray = inscripcion[0].meses_beca.split(',').map(mes => mes.trim().toLowerCase());
+        becaInfo.meses_beca = mesesBecaArray;
+        
+        console.log(`📊 Beca configurada: ${becaInfo.porcentaje_descuento}% en meses: ${mesesBecaArray.join(', ')}`);
+      }
+      
+      // Meses del año escolar (febrero a noviembre)
+      const mesesEscolares = [
+        { nombre: 'febrero', numero: 2 },
+        { nombre: 'marzo', numero: 3 },
+        { nombre: 'abril', numero: 4 },
+        { nombre: 'mayo', numero: 5 },
+        { nombre: 'junio', numero: 6 },
+        { nombre: 'julio', numero: 7 },
+        { nombre: 'agosto', numero: 8 },
+        { nombre: 'septiembre', numero: 9 },
+        { nombre: 'octubre', numero: 10 },
+        { nombre: 'noviembre', numero: 11 }
+      ];
+      
+      // Función para verificar si un mes tiene beca
+      const mesConBeca = (nombreMes) => {
+        return becaInfo.meses_beca.includes(nombreMes.toLowerCase());
+      };
+      
+      // Generar los pagos mensuales
+      const pagosMensuales = [];
+      
+      for (let i = 0; i < mesesEscolares.length; i++) {
+        const mesInfo = mesesEscolares[i];
+        const nombreMes = mesInfo.nombre;
+        const numeroMes = mesInfo.numero;
+        
+        // Determinar si este mes tiene beca
+        const tieneBeca = mesConBeca(nombreMes);
+        
+        // Calcular montos usando el costo original del nivel
+        const montoBase = costoMensualOriginal;
+        const porcentajeBeca = tieneBeca ? becaInfo.porcentaje_descuento : 0;
+        const montoDescuento = tieneBeca ? (montoBase * porcentajeBeca / 100) : 0;
+        const montoEsperado = montoBase - montoDescuento;
+        
+        // Calcular fecha de vencimiento (día 15 de cada mes)
+        const fechaVencimiento = new Date(anioActual, numeroMes - 1, 15); // numeroMes-1 porque Date usa 0-11
+        const fechaVencimientoStr = fechaVencimiento.toISOString().split('T')[0];
+        
+        pagosMensuales.push([
+          parseInt(compromisoId),
+          parseInt(numeroMes),
+          parseInt(anioActual),
+          nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1), // Capitalizar primera letra
+          tieneBeca ? 1 : 0,
+          tieneBeca ? parseFloat(porcentajeBeca) : null,
+          parseFloat(montoBase.toFixed(2)),
+          parseFloat(montoDescuento.toFixed(2)),
+          parseFloat(montoEsperado.toFixed(2)),
+          0.00, // monto_pagado inicial
+          fechaVencimientoStr,
+          'pendiente'
+        ]);
+        
+        console.log(`📅 ${nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1)} ${anioActual}: Mes=${numeroMes}, Base=${montoBase.toFixed(2)}, Beca=${tieneBeca ? 'Sí' : 'No'}, Descuento=${montoDescuento.toFixed(2)}, Esperado=${montoEsperado.toFixed(2)}`);
+      }
+      
+      // Agregar material didáctico como un pago adicional si existe
+      if (total_material && parseFloat(total_material) > 0) {
+        const montoMaterial = parseFloat(total_material);
+        const fechaVencimientoMaterial = new Date(anioActual, 1, 15); // 15 de febrero
+        const fechaVencimientoMaterialStr = fechaVencimientoMaterial.toISOString().split('T')[0];
+        
+        pagosMensuales.push([
+          parseInt(compromisoId),
+          2, // Febrero
+          parseInt(anioActual),
+          'Material didáctico',
+          0, // No tiene beca
+          null, // Sin porcentaje de beca
+          parseFloat(montoMaterial.toFixed(2)),
+          0.00, // Sin descuento
+          parseFloat(montoMaterial.toFixed(2)),
+          0.00, // monto_pagado inicial
+          fechaVencimientoMaterialStr,
+          'pendiente'
+        ]);
+        
+        console.log(`📚 Material didáctico: Bs ${montoMaterial.toFixed(2)}`);
+      }
+      
+      // Insertar todos los pagos mensuales
+      if (pagosMensuales.length > 0) {
+        console.log('🔍 Datos a insertar en pagos_mensuales:', JSON.stringify(pagosMensuales, null, 2));
+        
+        await pool.query(
+          `INSERT INTO pagos_mensuales (
+            id_compromiso, mes, anio, nombre_mes, tiene_beca, porcentaje_beca, 
+            monto_base, monto_descuento, monto_esperado, monto_pagado, 
+            fecha_vencimiento, estado
+          ) VALUES ?`,
+          [pagosMensuales]
+        );
+        
+        const pagosCuotas = pagosMensuales.filter(p => p[3] !== 'Material didáctico').length;
+        const pagosMaterial = pagosMensuales.filter(p => p[3] === 'Material didáctico').length;
+        
+        console.log(`✅ Se generaron ${pagosMensuales.length} pagos mensuales para el compromiso ${compromisoId}`);
+        console.log(`📊 Desglose: ${pagosCuotas} cuotas mensuales + ${pagosMaterial} material didáctico`);
+        console.log(`📊 Beca aplicada: ${becaInfo.porcentaje_descuento}% en ${becaInfo.meses_beca.length} meses específicos`);
+      }
+      
+    } catch (pagoError) {
+      console.error('❌ ERROR CRÍTICO al generar pagos mensuales:', pagoError);
+      console.error('❌ Stack trace:', pagoError.stack);
+      // Retornar error para que sea visible
+      return res.status(500).json({ 
+        ok: false, 
+        message: 'Error al generar pagos mensuales automáticamente', 
+        error: pagoError.message,
+        compromiso_id: compromisoId
+      });
+    }
+    // --- FIN GENERACIÓN PAGOS MENSUALES ---
+    
+    res.json({ 
+      ok: true, 
+      id: compromisoId, 
+      message: 'Compromiso económico registrado correctamente con pagos mensuales generados automáticamente',
+      pagos_generados: cuotas || 10
+    });
   } catch (error) {
     console.error('Error al crear compromiso:', error);
     
@@ -1030,9 +1181,10 @@ app.get('/api/compromiso-economico/:id_estudiante', async (req, res) => {
   try {
     const { id_estudiante } = req.params;
     const [rows] = await pool.query(`
-      SELECT ce.*, i.costo_mensual as costo_mensual_original
+      SELECT ce.*, n.precio as costo_mensual_original
       FROM compromiso_economico ce
       LEFT JOIN inscripciones i ON ce.inscripcion_id = i.id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
       WHERE ce.id_estudiante = ? 
       ORDER BY ce.fecha_creacion DESC LIMIT 1
     `, [id_estudiante]);
@@ -1132,6 +1284,62 @@ app.post('/api/pagos-realizados', authMiddleware, async (req, res) => {
     }
     // --- Fin registro automático ---
 
+    // --- Actualizar estado de pagos mensuales si es pago de cuota ---
+    if ((tipo_pago === 'cuota' || tipo_pago === 'ambos') && mes && anio) {
+      try {
+        // Convertir nombre del mes a número si es necesario
+        const mesesMap = {
+          'enero': 1, 'febrero': 2, 'marzo': 3, 'abril': 4, 'mayo': 5, 'junio': 6,
+          'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11, 'diciembre': 12
+        };
+        
+        let numeroMes = mes;
+        if (isNaN(mes)) {
+          // Si mes no es un número, convertir desde nombre
+          numeroMes = mesesMap[mes.toLowerCase()] || null;
+        }
+        
+        if (numeroMes) {
+          // Buscar el pago mensual correspondiente
+          const [pagoMensual] = await pool.query(`
+            SELECT id, monto_esperado, monto_pagado, estado FROM pagos_mensuales 
+            WHERE id_compromiso = ? AND mes = ? AND anio = ? AND estado IN ('pendiente', 'parcial')
+            LIMIT 1
+          `, [id_compromiso, numeroMes, anio]);
+        
+        if (pagoMensual.length > 0) {
+          const pagoMensualData = pagoMensual[0];
+          const montoEsperado = parseFloat(pagoMensualData.monto_esperado);
+          const montoPagadoAnterior = parseFloat(pagoMensualData.monto_pagado || 0);
+          const montoPagadoNuevo = parseFloat(monto);
+          const montoTotalPagado = montoPagadoAnterior + montoPagadoNuevo;
+          
+          let nuevoEstado = 'pendiente';
+          if (montoTotalPagado >= montoEsperado) {
+            nuevoEstado = 'pagado';
+          } else if (montoTotalPagado > 0) {
+            nuevoEstado = 'parcial';
+          }
+          
+          // Actualizar el pago mensual
+          await pool.query(`
+            UPDATE pagos_mensuales 
+            SET monto_pagado = ?, estado = ?
+            WHERE id = ?
+          `, [montoTotalPagado, nuevoEstado, pagoMensualData.id]);
+          
+          console.log(`✅ Pago mensual ${pagoMensualData.id} actualizado: ${nuevoEstado} (${montoTotalPagado}/${montoEsperado})`);
+        }
+        } else {
+          console.log(`⚠️ No se pudo convertir el mes "${mes}" a número`);
+        }
+      } catch (pagoMensualError) {
+        console.error('Error al actualizar estado de pago mensual:', pagoMensualError);
+        // No fallar el registro del pago por este error
+      }
+    }
+    // --- Fin actualización pagos mensuales ---
+
     // --- Verificar si el compromiso está completamente pagado ---
     const [compromisoCheck] = await pool.query(`
       SELECT ce.id, ce.total_general, ce.estado_compromiso,
@@ -1188,6 +1396,143 @@ app.post('/api/pagos-realizados', authMiddleware, async (req, res) => {
   }
 });
 
+// Regenerar pagos mensuales para un compromiso existente
+app.post('/api/regenerar-pagos-mensuales/:id_compromiso', authMiddleware, async (req, res) => {
+  try {
+    const { id_compromiso } = req.params;
+    
+    // Obtener información del compromiso y la inscripción
+    const [compromiso] = await pool.query(`
+      SELECT ce.*, i.id_beca, i.meses_beca, i.costo_mensual
+      FROM compromiso_economico ce
+      LEFT JOIN inscripciones i ON ce.inscripcion_id = i.id
+      WHERE ce.id = ?
+    `, [id_compromiso]);
+    
+    if (compromiso.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Compromiso no encontrado' });
+    }
+    
+    const compromisoData = compromiso[0];
+    const anioActual = new Date().getFullYear();
+    // CORRECCIÓN: Usar el costo original del nivel, no el total_cuotas que ya tiene descuentos
+    const costoMensualOriginal = parseFloat(compromisoData.costo_mensual);
+    
+    // Eliminar pagos mensuales existentes
+    await pool.query('DELETE FROM pagos_mensuales WHERE id_compromiso = ?', [id_compromiso]);
+    
+    // Configurar información de beca
+    let becaInfo = { 
+      descuento: 0, 
+      meses_beca: [], 
+      porcentaje_descuento: 0 
+    };
+    
+    if (compromisoData.id_beca && compromisoData.meses_beca) {
+      becaInfo.porcentaje_descuento = parseFloat(compromisoData.descuento_aplicado || 0) * 100;
+      const mesesBecaArray = compromisoData.meses_beca.split(',').map(mes => mes.trim().toLowerCase());
+      becaInfo.meses_beca = mesesBecaArray;
+    }
+    
+    // Meses del año escolar
+    const mesesEscolares = [
+      { nombre: 'febrero', numero: 2 },
+      { nombre: 'marzo', numero: 3 },
+      { nombre: 'abril', numero: 4 },
+      { nombre: 'mayo', numero: 5 },
+      { nombre: 'junio', numero: 6 },
+      { nombre: 'julio', numero: 7 },
+      { nombre: 'agosto', numero: 8 },
+      { nombre: 'septiembre', numero: 9 },
+      { nombre: 'octubre', numero: 10 },
+      { nombre: 'noviembre', numero: 11 }
+    ];
+    
+    const mesConBeca = (nombreMes) => {
+      return becaInfo.meses_beca.includes(nombreMes.toLowerCase());
+    };
+    
+    // Generar los pagos mensuales
+    const pagosMensuales = [];
+    
+    for (let i = 0; i < mesesEscolares.length; i++) {
+      const mesInfo = mesesEscolares[i];
+      const nombreMes = mesInfo.nombre;
+      const numeroMes = mesInfo.numero;
+      
+      const tieneBeca = mesConBeca(nombreMes);
+      const montoBase = costoMensualOriginal;
+      const porcentajeBeca = tieneBeca ? becaInfo.porcentaje_descuento : 0;
+      const montoDescuento = tieneBeca ? (montoBase * porcentajeBeca / 100) : 0;
+      const montoEsperado = montoBase - montoDescuento;
+      
+      const fechaVencimiento = new Date(anioActual, numeroMes - 1, 15);
+      const fechaVencimientoStr = fechaVencimiento.toISOString().split('T')[0];
+      
+      pagosMensuales.push([
+        parseInt(id_compromiso),
+        parseInt(numeroMes),
+        parseInt(anioActual),
+        nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1),
+        tieneBeca ? 1 : 0,
+        tieneBeca ? parseFloat(porcentajeBeca) : null,
+        parseFloat(montoBase.toFixed(2)),
+        parseFloat(montoDescuento.toFixed(2)),
+        parseFloat(montoEsperado.toFixed(2)),
+        0.00,
+        fechaVencimientoStr,
+        'pendiente'
+      ]);
+    }
+    
+    // Agregar material didáctico si existe
+    if (compromisoData.total_material && parseFloat(compromisoData.total_material) > 0) {
+      const montoMaterial = parseFloat(compromisoData.total_material);
+      const fechaVencimientoMaterial = new Date(anioActual, 1, 15); // 15 de febrero
+      const fechaVencimientoMaterialStr = fechaVencimientoMaterial.toISOString().split('T')[0];
+      
+      pagosMensuales.push([
+        parseInt(id_compromiso),
+        2, // Febrero
+        parseInt(anioActual),
+        'Material didáctico',
+        0,
+        null,
+        parseFloat(montoMaterial.toFixed(2)),
+        0.00,
+        parseFloat(montoMaterial.toFixed(2)),
+        0.00,
+        fechaVencimientoMaterialStr,
+        'pendiente'
+      ]);
+    }
+    
+    // Insertar todos los pagos mensuales
+    if (pagosMensuales.length > 0) {
+      await pool.query(
+        `INSERT INTO pagos_mensuales (
+          id_compromiso, mes, anio, nombre_mes, tiene_beca, porcentaje_beca, 
+          monto_base, monto_descuento, monto_esperado, monto_pagado, 
+          fecha_vencimiento, estado
+        ) VALUES ?`,
+        [pagosMensuales]
+      );
+      
+      console.log(`✅ Se regeneraron ${pagosMensuales.length} pagos mensuales para el compromiso ${id_compromiso}`);
+    }
+    
+    res.json({ 
+      ok: true, 
+      message: `Se regeneraron ${pagosMensuales.length} pagos mensuales correctamente`,
+      pagos_generados: pagosMensuales.length
+    });
+    
+  } catch (error) {
+    console.error('Error al regenerar pagos mensuales:', error);
+    res.status(500).json({ ok: false, message: 'Error al regenerar pagos mensuales', error: error.message });
+  }
+});
+
 // Obtener todos los pagos realizados de un compromiso
 app.get('/api/pagos-realizados/:id_compromiso', async (req, res) => {
   try {
@@ -1196,6 +1541,64 @@ app.get('/api/pagos-realizados/:id_compromiso', async (req, res) => {
     res.json(rows);
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al obtener pagos', error: error.message });
+  }
+});
+
+
+// Actualizar estado de un pago mensual específico
+app.put('/api/pagos-mensuales/:id/estado', authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { estado, monto_pagado, observaciones } = req.body;
+    
+    // Validar estado
+    if (!['pendiente', 'pagado', 'vencido', 'parcial'].includes(estado)) {
+      return res.status(400).json({ ok: false, message: 'Estado inválido. Debe ser: pendiente, pagado, vencido o parcial' });
+    }
+    
+    // Verificar que el pago mensual existe
+    const [pagoMensual] = await pool.query('SELECT * FROM pagos_mensuales WHERE id = ?', [id]);
+    
+    if (pagoMensual.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Pago mensual no encontrado' });
+    }
+    
+    // Preparar campos a actualizar
+    let updateFields = ['estado = ?'];
+    let updateValues = [estado];
+    
+    // Si se proporciona monto_pagado, actualizarlo
+    if (monto_pagado !== undefined) {
+      updateFields.push('monto_pagado = ?');
+      updateValues.push(parseFloat(monto_pagado));
+    }
+    
+    // Si se proporcionan observaciones, actualizarlas
+    if (observaciones !== undefined) {
+      updateFields.push('observaciones = ?');
+      updateValues.push(observaciones);
+    }
+    
+    updateValues.push(id);
+    
+    // Actualizar el pago mensual
+    await pool.query(
+      `UPDATE pagos_mensuales SET ${updateFields.join(', ')} WHERE id = ?`,
+      updateValues
+    );
+    
+    // Obtener el pago actualizado
+    const [pagoActualizado] = await pool.query('SELECT * FROM pagos_mensuales WHERE id = ?', [id]);
+    
+    res.json({ 
+      ok: true, 
+      message: `Pago mensual actualizado exitosamente`,
+      pago_mensual: pagoActualizado[0]
+    });
+    
+  } catch (error) {
+    console.error('Error al actualizar pago mensual:', error);
+    res.status(500).json({ ok: false, message: 'Error al actualizar pago mensual', error: error.message });
   }
 });
 

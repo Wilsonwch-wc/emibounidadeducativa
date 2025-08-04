@@ -641,7 +641,7 @@ const Compromiso = () => {
           monto: pagoCuota,
           tipo_pago: 'cuota',
           detalle: detalleAuto,
-          mes: 'general',
+          mes: mesPago, // Usar el mes específico seleccionado
           anio: anioActual,
           forma_pago: formaPago,
           observacion: obsFinal,
@@ -658,7 +658,7 @@ const Compromiso = () => {
           monto: pagoMaterial,
           tipo_pago: 'material',
           detalle: detalleAuto,
-          mes: 'general',
+          mes: 'general', // Material didáctico sigue siendo general
           anio: anioActual,
           forma_pago: formaPago,
           observacion: obsFinal,
