@@ -1096,28 +1096,15 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
         console.log(`📅 ${nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1)} ${anioActual}: Mes=${numeroMes}, Base=${montoBase.toFixed(2)}, Beca=${tieneBeca ? 'Sí' : 'No'}, Descuento=${montoDescuento.toFixed(2)}, Esperado=${montoEsperado.toFixed(2)}`);
       }
       
-      // Agregar material didáctico como un pago adicional si existe
+      // Material didáctico se maneja por separado en la tabla material_didactico
       if (total_material && parseFloat(total_material) > 0) {
         const montoMaterial = parseFloat(total_material);
-        const fechaVencimientoMaterial = new Date(anioActual, 1, 15); // 15 de febrero
-        const fechaVencimientoMaterialStr = fechaVencimientoMaterial.toISOString().split('T')[0];
-        
-        pagosMensuales.push([
-          parseInt(compromisoId),
-          2, // Febrero
-          parseInt(anioActual),
-          'Material didáctico',
-          0, // No tiene beca
-          null, // Sin porcentaje de beca
-          parseFloat(montoMaterial.toFixed(2)),
-          0.00, // Sin descuento
-          parseFloat(montoMaterial.toFixed(2)),
-          0.00, // monto_pagado inicial
-          fechaVencimientoMaterialStr,
-          'pendiente'
-        ]);
-        
-        console.log(`📚 Material didáctico: Bs ${montoMaterial.toFixed(2)}`);
+        await pool.query(
+          `INSERT INTO material_didactico (id_compromiso, descripcion, monto, estado)
+           VALUES (?, ?, ?, ?)`,
+          [parseInt(compromisoId), 'Material didáctico del curso', montoMaterial, 'pendiente']
+        );
+        console.log(`📚 Material didáctico creado en tabla material_didactico: Bs ${montoMaterial.toFixed(2)}`);
       }
       
       // Insertar todos los pagos mensuales
@@ -1133,11 +1120,8 @@ app.post('/api/compromiso-economico', authMiddleware, async (req, res) => {
           [pagosMensuales]
         );
         
-        const pagosCuotas = pagosMensuales.filter(p => p[3] !== 'Material didáctico').length;
-        const pagosMaterial = pagosMensuales.filter(p => p[3] === 'Material didáctico').length;
-        
         console.log(`✅ Se generaron ${pagosMensuales.length} pagos mensuales para el compromiso ${compromisoId}`);
-        console.log(`📊 Desglose: ${pagosCuotas} cuotas mensuales + ${pagosMaterial} material didáctico`);
+        console.log(`📊 Desglose: ${pagosMensuales.length} cuotas mensuales (material didáctico en tabla separada)`);
         console.log(`📊 Beca aplicada: ${becaInfo.porcentaje_descuento}% en ${becaInfo.meses_beca.length} meses específicos`);
       }
       
@@ -1485,27 +1469,7 @@ app.post('/api/regenerar-pagos-mensuales/:id_compromiso', authMiddleware, async 
       ]);
     }
     
-    // Agregar material didáctico si existe
-    if (compromisoData.total_material && parseFloat(compromisoData.total_material) > 0) {
-      const montoMaterial = parseFloat(compromisoData.total_material);
-      const fechaVencimientoMaterial = new Date(anioActual, 1, 15); // 15 de febrero
-      const fechaVencimientoMaterialStr = fechaVencimientoMaterial.toISOString().split('T')[0];
-      
-      pagosMensuales.push([
-        parseInt(id_compromiso),
-        2, // Febrero
-        parseInt(anioActual),
-        'Material didáctico',
-        0,
-        null,
-        parseFloat(montoMaterial.toFixed(2)),
-        0.00,
-        parseFloat(montoMaterial.toFixed(2)),
-        0.00,
-        fechaVencimientoMaterialStr,
-        'pendiente'
-      ]);
-    }
+    // Material didáctico se maneja por separado en la tabla material_didactico
     
     // Insertar todos los pagos mensuales
     if (pagosMensuales.length > 0) {
@@ -1519,6 +1483,22 @@ app.post('/api/regenerar-pagos-mensuales/:id_compromiso', authMiddleware, async 
       );
       
       console.log(`✅ Se regeneraron ${pagosMensuales.length} pagos mensuales para el compromiso ${id_compromiso}`);
+    }
+
+    // Manejar material didáctico en su tabla correspondiente
+    if (compromisoData.total_material && parseFloat(compromisoData.total_material) > 0) {
+      // Primero eliminar material didáctico existente para este compromiso
+      await pool.query('DELETE FROM material_didactico WHERE id_compromiso = ?', [id_compromiso]);
+      
+      // Crear nuevo registro de material didáctico
+      const montoMaterial = parseFloat(compromisoData.total_material);
+      await pool.query(
+        `INSERT INTO material_didactico (id_compromiso, descripcion, monto, estado) 
+         VALUES (?, ?, ?, ?)`,
+        [id_compromiso, 'Material didáctico', montoMaterial, 'pendiente']
+      );
+      
+      console.log(`✅ Se regeneró material didáctico para el compromiso ${id_compromiso}: Bs ${montoMaterial}`);
     }
     
     res.json({ 
@@ -2205,7 +2185,7 @@ app.put('/api/productos/:id', upload.single('imagen'), async (req, res) => {
 // Servir imágenes de productos
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-// Endpoint para reporte de pagos de estudiantes (NUEVA ESTRUCTURA)
+// Endpoint para reporte de pagos de estudiantes (CORREGIDO)
 app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
   try {
     const { anio, estado_compromiso } = req.query;
@@ -2214,7 +2194,7 @@ app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
     
     console.log('Solicitud de reporte de pagos para año:', yearFilter);
     
-    // Obtener estudiantes con sus pagos mensuales detallados
+    // Obtener estudiantes con compromisos económicos
     const estudiantesQuery = `
       SELECT
         e.id as estudiante_id,
@@ -2227,22 +2207,7 @@ app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
         ce.total_cuotas,
         ce.total_material,
         ce.total_general,
-        ce.estado_compromiso,
-        
-        -- Datos del material didáctico
-        md.monto_material,
-        md.monto_pagado as material_pagado,
-        md.estado as material_estado,
-        
-        -- Resumen de pagos mensuales
-        COUNT(pm.id) as total_meses,
-        SUM(CASE WHEN pm.estado = 'pagado' THEN 1 ELSE 0 END) as meses_pagados,
-        SUM(CASE WHEN pm.estado = 'parcial' THEN 1 ELSE 0 END) as meses_parciales,
-        SUM(CASE WHEN pm.estado = 'beca_completa' THEN 1 ELSE 0 END) as meses_beca_completa,
-        SUM(CASE WHEN pm.estado = 'pendiente' THEN 1 ELSE 0 END) as meses_pendientes,
-        SUM(pm.monto_pagado) as total_cuotas_pagadas,
-        SUM(pm.monto_con_descuento) as total_esperado_con_descuentos
-        
+        ce.estado_compromiso
       FROM
         estudiantes e
       INNER JOIN
@@ -2251,25 +2216,19 @@ app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
         inscripciones i ON ce.inscripcion_id = i.id
       LEFT JOIN
         nivel n ON i.nivel_id = n.id
-      LEFT JOIN
-        material_didactico md ON ce.id = md.compromiso_id
-      LEFT JOIN
-        pagos_mensuales pm ON ce.id = pm.compromiso_id AND pm.anio = ?
       WHERE
         ${estadoFilter === 'todos' ? 
           "ce.estado_compromiso IN ('activo', 'concluido', 'cancelado', 'retirado')" : 
           "ce.estado_compromiso = ?"
         }
         AND YEAR(i.fecha_inscripcion) = ?
-      GROUP BY
-        e.id, ce.id, md.id
       ORDER BY
         e.nombre, e.apellido_paterno
     `;
     
     const queryParams = estadoFilter === 'todos' ? 
-      [yearFilter, yearFilter] : 
-      [yearFilter, estadoFilter, yearFilter];
+      [yearFilter] : 
+      [estadoFilter, yearFilter];
     
     const [estudiantes] = await pool.query(estudiantesQuery, queryParams);
     
@@ -2277,23 +2236,26 @@ app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
     
     // Para cada estudiante, obtener el detalle mensual
     const estudiantesConPagos = await Promise.all(estudiantes.map(async (estudiante) => {
+      // Obtener pagos mensuales
       const pagosDetalleQuery = `
         SELECT
           pm.mes,
-          pm.monto_cuota_esperado,
+          pm.nombre_mes,
+          pm.monto_base,
           pm.tiene_beca,
-          pm.descuento_beca,
-          pm.monto_con_descuento,
+          pm.porcentaje_beca,
+          pm.monto_descuento,
+          pm.monto_esperado,
           pm.monto_pagado,
           pm.estado,
-          pm.fecha_pago,
+          pm.fecha_vencimiento,
           pm.observaciones
         FROM
           pagos_mensuales pm
         WHERE
-          pm.compromiso_id = ? AND pm.anio = ?
+          pm.id_compromiso = ? AND pm.anio = ?
         ORDER BY
-          FIELD(pm.mes, 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre')
+          pm.mes
       `;
       
       const [pagosDetalle] = await pool.query(pagosDetalleQuery, [estudiante.compromiso_id, yearFilter]);
@@ -2301,60 +2263,81 @@ app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
       // Crear objeto de pagos por mes para compatibilidad con frontend
       const pagosPorMes = {};
       pagosDetalle.forEach(pago => {
-        const mesCapitalizado = pago.mes.charAt(0).toUpperCase() + pago.mes.slice(1);
+        const mesCapitalizado = pago.nombre_mes.charAt(0).toUpperCase() + pago.nombre_mes.slice(1);
         pagosPorMes[mesCapitalizado] = {
           cuota: parseFloat(pago.monto_pagado) || 0,
           material: 0, // El material se maneja por separado
           total: parseFloat(pago.monto_pagado) || 0,
           estado: pago.estado,
           tiene_beca: pago.tiene_beca,
-          descuento_beca: pago.descuento_beca,
-          monto_esperado: parseFloat(pago.monto_cuota_esperado) || 0,
-          monto_con_descuento: parseFloat(pago.monto_con_descuento) || 0,
-          fecha_pago: pago.fecha_pago,
+          descuento_beca: pago.porcentaje_beca,
+          monto_esperado: parseFloat(pago.monto_base) || 0,
+          monto_con_descuento: parseFloat(pago.monto_esperado) || 0,
+          fecha_vencimiento: pago.fecha_vencimiento,
           observaciones: pago.observaciones
         };
       });
       
-      // Calcular totales
-      const totalPagadoCuotas = parseFloat(estudiante.total_cuotas_pagadas) || 0;
-      const totalPagadoMaterial = parseFloat(estudiante.material_pagado) || 0;
+      // Calcular totales de cuotas
+      const totalPagadoCuotas = pagosDetalle.reduce((sum, pago) => sum + (parseFloat(pago.monto_pagado) || 0), 0);
+      const totalEsperadoCuotas = pagosDetalle.reduce((sum, pago) => sum + (parseFloat(pago.monto_esperado) || 0), 0);
+      
+      // Obtener información del material didáctico desde la tabla material_didactico
+        const [materialInfo] = await pool.query(`
+          SELECT 
+            monto,
+            estado,
+            COALESCE(
+              (SELECT SUM(monto) 
+               FROM pagos_realizados 
+               WHERE id_compromiso = ? AND tipo_pago IN ('material', 'ambos')), 
+              0
+            ) as monto_pagado
+          FROM material_didactico 
+          WHERE id_compromiso = ?
+        `, [estudiante.compromiso_id, estudiante.compromiso_id]);
+        
+        const totalEsperadoMaterial = parseFloat(materialInfo[0]?.monto) || 0;
+        const totalPagadoMaterial = parseFloat(materialInfo[0]?.monto_pagado) || 0;
+        const estadoMaterialDB = materialInfo[0]?.estado || 'pendiente';
+      
+      // Totales generales
       const totalPagado = totalPagadoCuotas + totalPagadoMaterial;
-      
-      // Calcular el total esperado considerando las becas completas
-      const totalEsperadoCuotas = parseFloat(estudiante.total_esperado_con_descuentos) || 0;
-      const totalEsperadoMaterial = parseFloat(estudiante.monto_material) || 0;
       const totalEsperado = totalEsperadoCuotas + totalEsperadoMaterial;
+      const saldoPendiente = Math.max(0, totalEsperado - totalPagado);
       
-      // Para estudiantes con estado 'concluido', el saldo pendiente debería ser 0
-      let saldoPendiente = totalEsperado - totalPagado;
-      if (estudiante.estado_compromiso === 'concluido' && saldoPendiente < 1) {
-        saldoPendiente = 0;
-      }
+      // Determinar estado del material didáctico basado en pagos realizados
+       let estadoMaterial = 'pendiente';
+       if (totalEsperadoMaterial === 0) {
+         estadoMaterial = 'no_aplica';
+       } else if (totalPagadoMaterial >= totalEsperadoMaterial) {
+         estadoMaterial = 'pagado';
+       } else if (totalPagadoMaterial > 0) {
+         estadoMaterial = 'parcial';
+       } else {
+         estadoMaterial = 'pendiente';
+       }
       
       return {
-        ...estudiante,
+        id: estudiante.estudiante_id,
+        compromiso_id: estudiante.compromiso_id,
         nombre: `${estudiante.nombre} ${estudiante.apellido_paterno} ${estudiante.apellido_materno}`,
+        ci_estudiante: estudiante.ci_estudiante,
+        nivel_nombre: estudiante.nivel_nombre,
         pagos_por_mes: pagosPorMes,
         total_pagado: totalPagado,
         total_esperado: totalEsperado,
+        total_cuotas: estudiante.total_cuotas,
+        total_material: totalEsperadoMaterial,
+        total_general: estudiante.total_general,
         saldo_pendiente: saldoPendiente,
         estado_compromiso: estudiante.estado_compromiso,
         
-        // Información adicional del nuevo sistema
-        resumen_pagos: {
-          meses_pagados: estudiante.meses_pagados,
-          meses_parciales: estudiante.meses_parciales,
-          meses_beca_completa: estudiante.meses_beca_completa,
-          meses_pendientes: estudiante.meses_pendientes,
-          porcentaje_completado: Math.round((estudiante.meses_pagados + estudiante.meses_beca_completa) / estudiante.total_meses * 100)
-        },
-        
         material_didactico: {
-          monto_total: parseFloat(estudiante.monto_material) || 0,
+          monto_total: totalEsperadoMaterial,
           monto_pagado: totalPagadoMaterial,
-          estado: estudiante.material_estado,
-          saldo_pendiente: (parseFloat(estudiante.monto_material) || 0) - totalPagadoMaterial
+          estado: estadoMaterial,
+          saldo_pendiente: Math.max(0, totalEsperadoMaterial - totalPagadoMaterial)
         }
       };
     }));
@@ -2364,8 +2347,7 @@ app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
     res.json({
       ok: true,
       estudiantes: estudiantesConPagos,
-      total_estudiantes: estudiantesConPagos.length,
-      sistema: 'nueva_estructura' // Indicador para el frontend
+      total_estudiantes: estudiantesConPagos.length
     });
     
   } catch (error) {
