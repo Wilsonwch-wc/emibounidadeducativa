@@ -1489,7 +1489,7 @@ app.post('/api/regenerar-pagos-mensuales/:id_compromiso', authMiddleware, async 
     if (compromisoData.total_material && parseFloat(compromisoData.total_material) > 0) {
       // Primero eliminar material didáctico existente para este compromiso
       await pool.query('DELETE FROM material_didactico WHERE id_compromiso = ?', [id_compromiso]);
-      
+
       // Crear nuevo registro de material didáctico
       const montoMaterial = parseFloat(compromisoData.total_material);
       await pool.query(

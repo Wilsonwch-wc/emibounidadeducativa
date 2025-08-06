@@ -5,7 +5,7 @@ import '../assets/css/kaiadmin.min.css';
 import '../assets/css/demo.css';
 import logo from '../assets/img/kaiadmin/logo_light.svg';
 import '@fortawesome/fontawesome-free/css/all.min.css';
-import { BrowserRouter as Router, Routes, Route, Link } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Link, useNavigate, Navigate } from 'react-router-dom';
 import Usuarios from './Usuarios';
 import ListaInscriptos from './ListaInscriptos';
 import CerrarSesion from './CerrarSesion';
@@ -24,9 +24,13 @@ import Tienda from './Tienda';
 import ReporteProductos from './ReporteProductos';
 import ReporteVentas from './ReporteVentas';
 import Dashboard from './Dashboard';
+import ModoDispositivo from '../components/modoDispositivo';
 
-function Index({ onLogout, user }) {
+// Componente wrapper que usa useNavigate dentro del Router
+function IndexContent({ onLogout, user }) {
   const [stats, setStats] = useState({ estudiantes: 0, compromisos: 0, usuarios: 0 });
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const navigate = useNavigate();
   useEffect(() => {
     async function fetchStats() {
       try {
@@ -109,12 +113,22 @@ function Index({ onLogout, user }) {
 
   const [showCompromiso, setShowCompromiso] = React.useState(false);
 
+  // Función para manejar navegación móvil
+  const handleMobileNavigate = (path) => {
+    setShowMobileMenu(false);
+    // Si el path está vacío, navegar a la raíz, sino agregar la barra
+    navigate(path === '' ? '/' : `/${path}`);
+  };
+
+  const handleLogout = () => {
+    if (onLogout) onLogout();
+  };
+
   return (
     <>
-      <Router>
         <div className="wrapper">
-        {/* Sidebar */}
-        <div className="sidebar" data-background-color="dark">
+        {/* Sidebar - Oculto en móviles */}
+        <div className="sidebar d-none d-lg-block" data-background-color="dark">
           <div className="sidebar-logo">
             <div className="logo-header" data-background-color="dark">
               <a href="#" className="logo">
@@ -256,8 +270,23 @@ function Index({ onLogout, user }) {
         </div>
         {/* End Sidebar */}
 
-        <div className="main-panel">
-          <div className="container">
+        {/* Header móvil */}
+        <div className="d-lg-none position-fixed w-100 bg-primary text-white p-3" style={{ zIndex: 1030, top: 0 }}>
+          <div className="d-flex align-items-center justify-content-between">
+            <button 
+              className="btn btn-outline-light me-3" 
+              onClick={() => setShowMobileMenu(true)}
+              title="Menú de navegación"
+            >
+              <i className="fas fa-bars"></i>
+            </button>
+            <h5 className="mb-0">Sistema Educativo</h5>
+            <div style={{ width: '40px' }}></div> {/* Espaciador para centrar el título */}
+          </div>
+        </div>
+
+        <div className="main-panel" style={{ marginLeft: window.innerWidth < 992 ? '0' : undefined }}>
+          <div className="container" style={{ paddingTop: window.innerWidth < 992 ? '80px' : undefined }}>
             <Routes>
               {/* Modificar la ruta principal para mostrar el Dashboard cuando el usuario es de tienda */}
               <Route path="/" element={
@@ -326,18 +355,35 @@ function Index({ onLogout, user }) {
                 </>
               )}
               <Route path="/cerrar-sesion" element={<CerrarSesion />} />
-              <Route path="*" element={<div>Redirigiendo al Dashboard...</div>} />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </div>
           <footer className="footer">
           </footer>
         </div>
-              </div>
-      </Router>
+      </div>
       
       <CompromisoModal isOpen={showCompromiso} onClose={() => setShowCompromiso(false)} />
 
-    </>
+      {/* Componente ModoDispositivo */}
+      <ModoDispositivo 
+        isOpen={showMobileMenu}
+        onClose={() => setShowMobileMenu(false)}
+        onNavigate={handleMobileNavigate}
+        onLogout={handleLogout}
+        user={user}
+      />
+
+      </>
+    );
+}
+
+// Función Index principal que envuelve todo en Router
+function Index({ onLogout, user }) {
+  return (
+    <Router>
+      <IndexContent onLogout={onLogout} user={user} />
+    </Router>
   );
 }
 

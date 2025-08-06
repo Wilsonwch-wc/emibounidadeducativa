@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import CompromisoModal from '../components/CompromisoModal';
 import NotificationModal from '../components/NotificationModal';
+import ModoDispositivo from '../components/modoDispositivo.jsx';
 import { useNotification } from '../hooks/useNotification';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -83,6 +85,33 @@ const Compromiso = () => {
   const [showHistorial, setShowHistorial] = useState(false);
   const [showSaldos, setShowSaldos] = useState(false);
   const [seccionActiva, setSeccionActiva] = useState('resumen'); // 'resumen', 'pagos', 'historial', 'saldos'
+
+  // Estados para el menú móvil
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [userInfo, setUserInfo] = useState(null);
+  const navigate = useNavigate();
+
+  // Función para manejar navegación móvil
+  const handleMobileNavigate = (path) => {
+    setShowMobileMenu(false);
+    navigate(path);
+  };
+
+  // Función para manejar logout
+  const handleLogout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('userInfo');
+    navigate('/login');
+  };
+
+  // Cargar información del usuario
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    const storedUserInfo = localStorage.getItem('userInfo');
+    if (storedUserInfo) {
+      setUserInfo(JSON.parse(storedUserInfo));
+    }
+  }, []);
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -1072,6 +1101,17 @@ const Compromiso = () => {
 
   return (
     <div className="container py-4">
+      {/* Encabezado con botón hamburguesa */}
+      <div className="d-flex justify-content-between align-items-center mb-4">
+        <h2 className="mb-0">Compromiso Económico</h2>
+        <button 
+          className="btn btn-outline-primary d-md-none" 
+          onClick={() => setShowMobileMenu(true)}
+        >
+          <i className="fas fa-bars"></i>
+        </button>
+      </div>
+
       {/* Búsqueda por CI */}
       {!estudianteSeleccionado && (
         <form className="mb-3" onSubmit={handleBuscar}>
@@ -2362,6 +2402,15 @@ const Compromiso = () => {
         message={notification.message}
         autoClose={notification.autoClose}
         autoCloseDelay={notification.autoCloseDelay}
+      />
+
+      {/* Componente ModoDispositivo */}
+      <ModoDispositivo
+        showMobileMenu={showMobileMenu}
+        setShowMobileMenu={setShowMobileMenu}
+        handleMobileNavigate={handleMobileNavigate}
+        handleLogout={handleLogout}
+        userInfo={userInfo}
       />
     </div>
   );

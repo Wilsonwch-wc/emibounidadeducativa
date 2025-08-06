@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import WhatsAppPDFSender from '../components/WhatsAppPDFSender';
 import NotificationModal from '../components/NotificationModal';
+import ModoDispositivo from '../components/ModoDispositivo';
 import { useNotification } from '../hooks/useNotification';
 import AuthService from '../services/authService';
 
@@ -60,8 +61,10 @@ function ListaInscriptos() {
   });
 
   // Estados para el menú hamburguesa
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [menuHamburguesaVisible, setMenuHamburguesaVisible] = useState(false);
   const [userInfo, setUserInfo] = useState(null);
+  const navigate = useNavigate();
 
   // Estado inicial actualizado - Solo datos generales del estudiante
   const [formData, setFormData] = useState({
@@ -913,6 +916,11 @@ function ListaInscriptos() {
   // Funciones para el menú hamburguesa
   const cerrarMenuHamburguesa = () => {
     setMenuHamburguesaVisible(false);
+  };
+
+  const handleMobileNavigate = (path) => {
+    setShowMobileMenu(false);
+    navigate(path);
   };
 
   const handleLogout = () => {
