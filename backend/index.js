@@ -5,6 +5,8 @@ const pool = require('./config');
 const whatsappRoutes = require('./whatsappRoutes');
 const uploadRoutes = require('./uploadRoutes');
 const comprobantesRoutes = require('./comprobantesRoutes');
+const bancarioRoutes = require('./bancarioRoutes');
+
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -478,6 +480,9 @@ app.use('/api/upload', uploadRoutes);
 // Rutas de comprobantes
 app.use('/api/comprobantes', comprobantesRoutes);
 
+// Rutas del sistema bancario
+app.use('/api/bancario', bancarioRoutes);
+
 // Clave secreta para JWT
 const JWT_SECRET = process.env.JWT_SECRET || 'tu_clave_secreta_super_segura_2024';
 
@@ -797,6 +802,16 @@ app.delete('/api/niveles/:id', async (req, res) => {
     res.json({ ok: true });
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al eliminar nivel', error: error.message });
+  }
+});
+
+// --- Estados de Estudiante ---
+app.get('/api/estados-estudiante', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM estados_estudiante');
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ ok: false, message: 'Error al obtener estados de estudiante', error: error.message });
   }
 });
 
@@ -1180,6 +1195,7 @@ app.get('/api/compromiso-economico/:id_estudiante', async (req, res) => {
 });
 
 // Obtener todas las inscripciones de un estudiante
+
 app.get('/api/estudiantes/:id/inscripciones', async (req, res) => {
   try {
     const estudianteId = req.params.id;
@@ -1323,6 +1339,70 @@ app.post('/api/pagos-realizados', authMiddleware, async (req, res) => {
       }
     }
     // --- Fin actualización pagos mensuales ---
+
+    // --- Actualizar estado de material didáctico si es pago de material ---
+    if (tipo_pago === 'material' || tipo_pago === 'ambos') {
+      try {
+        // Buscar el material didáctico correspondiente
+        const [materialDidactico] = await pool.query(`
+          SELECT id, monto, monto_pagado, estado FROM material_didactico 
+          WHERE id_compromiso = ? AND estado IN ('pendiente', 'parcial')
+          LIMIT 1
+        `, [id_compromiso]);
+        
+        if (materialDidactico.length > 0) {
+          const materialData = materialDidactico[0];
+          const montoEsperado = parseFloat(materialData.monto);
+          const montoPagadoAnterior = parseFloat(materialData.monto_pagado || 0);
+          const montoPagadoNuevo = parseFloat(monto);
+          const montoTotalPagado = montoPagadoAnterior + montoPagadoNuevo;
+          
+          let nuevoEstado = 'pendiente';
+          if (montoTotalPagado >= montoEsperado) {
+            nuevoEstado = 'pagado';
+          } else if (montoTotalPagado > 0) {
+            nuevoEstado = 'parcial';
+          }
+          
+          // Actualizar el material didáctico
+           await pool.query(`
+             UPDATE material_didactico 
+             SET monto_pagado = ?, estado = ?
+             WHERE id = ?
+           `, [montoTotalPagado, nuevoEstado, materialData.id]);
+          
+          console.log(`✅ Material didáctico ${materialData.id} actualizado: ${nuevoEstado} (${montoTotalPagado}/${montoEsperado})`);
+        } else {
+          // Si no existe registro de material didáctico, crearlo
+          const [compromisoMaterial] = await pool.query(`
+            SELECT total_material FROM compromiso_economico WHERE id = ?
+          `, [id_compromiso]);
+          
+          if (compromisoMaterial.length > 0 && compromisoMaterial[0].total_material > 0) {
+            const montoEsperado = parseFloat(compromisoMaterial[0].total_material);
+            const montoPagado = parseFloat(monto);
+            
+            let estado = 'pendiente';
+            if (montoPagado >= montoEsperado) {
+              estado = 'pagado';
+            } else if (montoPagado > 0) {
+              estado = 'parcial';
+            }
+            
+            await pool.query(`
+               INSERT INTO material_didactico (id_compromiso, descripcion, monto, monto_pagado, estado)
+               VALUES (?, ?, ?, ?, ?)
+             `, [id_compromiso, 'Material didáctico', montoEsperado, montoPagado, estado]);
+            
+            console.log(`✅ Material didáctico creado y actualizado para compromiso ${id_compromiso}: ${estado} (${montoPagado}/${montoEsperado})`);
+          }
+        }
+      } catch (materialError) {
+        console.error('Error al actualizar estado de material didáctico:', materialError);
+        // No fallar el registro del pago por este error
+      }
+    }
+    // --- Fin actualización material didáctico ---
 
     // --- Verificar si el compromiso está completamente pagado ---
     const [compromisoCheck] = await pool.query(`
@@ -1808,7 +1888,7 @@ app.get('/api/compromiso-economico/:id_estudiante', async (req, res) => {
 // Endpoint para cantidad de estudiantes inscritos
 app.get('/api/dashboard/estudiantes-count', async (req, res) => {
   try {
-    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM estudiantes WHERE estado = 'activo'");
+    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM estudiantes WHERE estado_id = 1");
     res.json({ count: rows[0].count });
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al obtener cantidad de estudiantes', error: error.message });
@@ -2361,9 +2441,16 @@ app.get('/api/reporte-pagos-estudiantes', authMiddleware, async (req, res) => {
 });
 
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Servidor backend escuchando en el puerto ${PORT}`);
-}); 
+
+// Solo iniciar el servidor si este archivo se ejecuta directamente
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Servidor backend escuchando en el puerto ${PORT}`);
+  });
+}
+
+// Exportar la app para uso en otros archivos
+module.exports = app; 
 
 // Endpoint para reporte completo de inventario y ventas
 // Endpoint mejorado para reporte de inversión, ventas y ganancias reales por producto
@@ -2526,6 +2613,76 @@ app.post('/api/ventas', authMiddleware, async (req, res) => {
     res.json({ ok: true, message: 'Venta registrada correctamente' });
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al registrar venta', error: error.message });
+  }
+});
+
+
+
+// Obtener pagos mensuales y material didáctico de un compromiso
+app.get('/api/compromiso-economico/:id_compromiso/detalle-pagos', async (req, res) => {
+  try {
+    const { id_compromiso } = req.params;
+    
+    // Obtener pagos mensuales
+    const [pagosMensuales] = await pool.query(`
+      SELECT pm.*, 
+             CASE pm.mes
+               WHEN 1 THEN 'Enero'
+               WHEN 2 THEN 'Febrero'
+               WHEN 3 THEN 'Marzo'
+               WHEN 4 THEN 'Abril'
+               WHEN 5 THEN 'Mayo'
+               WHEN 6 THEN 'Junio'
+               WHEN 7 THEN 'Julio'
+               WHEN 8 THEN 'Agosto'
+               WHEN 9 THEN 'Septiembre'
+               WHEN 10 THEN 'Octubre'
+               WHEN 11 THEN 'Noviembre'
+               WHEN 12 THEN 'Diciembre'
+             END as nombre_mes,
+             (pm.monto_esperado - COALESCE(pm.monto_pagado, 0)) as saldo_pendiente
+      FROM pagos_mensuales pm
+      WHERE pm.id_compromiso = ?
+      ORDER BY pm.anio, pm.mes
+    `, [id_compromiso]);
+    
+    // Obtener material didáctico
+    const [materialDidactico] = await pool.query(`
+      SELECT md.*,
+             (md.monto - COALESCE(md.monto_pagado, 0)) as saldo_pendiente
+      FROM material_didactico md
+      WHERE md.id_compromiso = ?
+      ORDER BY md.id
+    `, [id_compromiso]);
+    
+    // Obtener información del compromiso
+    const [compromiso] = await pool.query(`
+      SELECT ce.*, e.nombre, e.apellido_paterno, e.apellido_materno,
+             i.nivel_id, i.curso_id, i.bloque_id,
+             n.nombre as nivel_nombre, c.nombre as curso_nombre, b.descripcion as bloque_nombre
+      FROM compromiso_economico ce
+      LEFT JOIN inscripciones i ON ce.inscripcion_id = i.id
+      LEFT JOIN estudiantes e ON i.estudiante_id = e.id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      WHERE ce.id = ?
+    `, [id_compromiso]);
+    
+    if (compromiso.length === 0) {
+      return res.status(404).json({ ok: false, message: 'Compromiso no encontrado' });
+    }
+    
+    res.json({
+      ok: true,
+      compromiso: compromiso[0],
+      pagosMensuales,
+      materialDidactico
+    });
+    
+  } catch (error) {
+    console.error('Error al obtener detalle de pagos:', error);
+    res.status(500).json({ ok: false, message: 'Error al obtener detalle de pagos', error: error.message });
   }
 });
 
@@ -2761,33 +2918,138 @@ app.get('/api/reportes/stock-completo', authMiddleware, async (req, res) => {
 
 // Endpoints para Estudiantes e Inscripciones
 
-// Listar todos los estudiantes con sus inscripciones (con JOIN para mostrar nombres de nivel, curso y bloque)
+// Listar todos los estudiantes con sus inscripciones y filtros
 app.get('/api/estudiantes', authMiddleware, async (req, res) => {
   try {
+    const { filtro } = req.query; // Parámetro de filtro: 'con_nivel', 'sin_nivel', 'con_curso', 'sin_curso', 'con_compromiso', 'sin_compromiso'
+    
+    let whereCondition = 'e.estado_id = 1';
+    
+    // Aplicar filtros según el parámetro
+    switch(filtro) {
+      case 'con_nivel':
+        whereCondition += ' AND i.nivel_id IS NOT NULL';
+        break;
+      case 'sin_nivel':
+        whereCondition += ' AND i.nivel_id IS NULL';
+        break;
+      case 'con_curso':
+        whereCondition += ' AND i.curso_id IS NOT NULL';
+        break;
+      case 'sin_curso':
+        whereCondition += ' AND i.curso_id IS NULL';
+        break;
+      case 'con_compromiso':
+        whereCondition += ' AND ce.id IS NOT NULL';
+        break;
+      case 'sin_compromiso':
+        whereCondition += ' AND ce.id IS NULL';
+        break;
+      case 'compromiso_activo':
+        whereCondition += ' AND ce.estado_compromiso = "activo"';
+        break;
+      case 'compromiso_concluido':
+        whereCondition += ' AND ce.estado_compromiso = "concluido"';
+        break;
+    }
+
     const [rows] = await pool.query(`
       SELECT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
              e.ci_estudiante, e.fecha_nacimiento, e.lugar_nacimiento, e.genero, e.direccion,
-             e.nombre_padre, e.apellido_padre, e.ci_padre, e.profesion_padre, e.lugar_trabajo_padre,
-             e.telefono_domicilio_padre, e.telefono_oficina_padre, e.telefono_celular_padre,
-             e.nombre_madre, e.apellido_madre, e.ci_madre, e.profesion_madre, e.lugar_trabajo_madre,
-             e.telefono_domicilio_madre, e.telefono_oficina_madre, e.telefono_celular_madre,
-             e.autorizado1_nombre, e.autorizado1_telefono, e.autorizado2_nombre, e.autorizado2_telefono,
-             e.evaluacion_psicologica, e.seguro_medico, e.alergias, e.vacunas,
-             e.fecha_creacion, e.fecha_actualizacion, e.estado,
-             i.id as inscripcion_id, i.codigo_estudiante, i.nivel_id, n.nombre AS nivel_nombre, 
-             i.curso_id, c.nombre AS curso_nombre, i.bloque_id, b.descripcion AS bloque_nombre, 
-             i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion
+             e.nombre_padre, e.apellido_padre, e.ci_padre, 
+             e.nombre_madre, e.apellido_madre, e.ci_madre,
+             e.telefono_celular_padre, e.telefono_celular_madre,
+             e.fecha_creacion,
+             i.id as inscripcion_id, i.codigo_estudiante, i.nivel_id, 
+             COALESCE(n.nombre, 'Sin nivel') AS nivel_nombre,
+             i.curso_id, COALESCE(c.nombre, 'Sin curso') AS curso_nombre, 
+             i.bloque_id, COALESCE(b.descripcion, 'Sin bloque') AS bloque_nombre,
+             i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion,
+             -- Información de compromiso
+             ce.id as compromiso_id,
+             ce.estado_compromiso,
+             ce.total_general as monto_compromiso,
+             ce.fecha_creacion as fecha_compromiso,
+             ce.observacion as observacion_compromiso,
+             -- Indicadores de estado
+             CASE 
+               WHEN i.nivel_id IS NOT NULL THEN 'Sí' 
+               ELSE 'No' 
+             END as tiene_nivel,
+             CASE 
+               WHEN i.curso_id IS NOT NULL THEN 'Sí' 
+               ELSE 'No' 
+             END as tiene_curso,
+             CASE 
+               WHEN ce.id IS NOT NULL THEN 'Sí' 
+               ELSE 'No' 
+             END as tiene_compromiso
       FROM estudiantes e
       LEFT JOIN inscripciones i ON e.id = i.estudiante_id
       LEFT JOIN nivel n ON i.nivel_id = n.id
       LEFT JOIN curso c ON i.curso_id = c.id
       LEFT JOIN bloque b ON i.bloque_id = b.id
-      WHERE e.estado = 'activo'
+      LEFT JOIN compromiso_economico ce ON e.id = ce.id_estudiante
+      WHERE ${whereCondition}
       ORDER BY e.fecha_creacion DESC
+    `);
+    
+    console.log('Estudiantes encontrados:', rows.length);
+    console.log('Filtro aplicado:', filtro || 'ninguno');
+    res.json(rows);
+  } catch (error) {
+    console.error('Error en /api/estudiantes:', error);
+    res.status(500).json({ ok: false, message: 'Error al obtener estudiantes', error: error.message });
+  }
+});
+
+// Endpoint específico para compromisos concluidos con información detallada
+app.get('/api/estudiantes-compromisos-concluidos', authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT 
+        e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+        e.ci_estudiante, e.fecha_creacion as fecha_creacion_estudiante,
+        -- Información de la inscripción relacionada al compromiso
+        i.id as inscripcion_id, i.codigo_estudiante, 
+        i.nivel_id, n.nombre AS nivel_nombre, 
+        i.curso_id, c.nombre AS curso_nombre, 
+        i.bloque_id, b.descripcion AS bloque_nombre, 
+        i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion,
+        -- Información de la beca
+          becas.descripcion as nombre_beca, becas.descuento as porcentaje_descuento,
+        -- Información del compromiso concluido
+        ce.id as compromiso_id, ce.estado_compromiso, 
+        ce.fecha_cambio_estado, ce.observacion_estado,
+        ce.total_cuotas, ce.fecha_creacion as fecha_creacion_compromiso,
+        -- Estadísticas generales del estudiante
+        comp_stats.total_compromisos,
+        comp_stats.compromisos_concluidos,
+        comp_stats.compromisos_activos
+      FROM compromiso_economico ce
+      INNER JOIN estudiantes e ON ce.id_estudiante = e.id
+      INNER JOIN inscripciones i ON ce.inscripcion_id = i.id
+      LEFT JOIN nivel n ON i.nivel_id = n.id
+      LEFT JOIN curso c ON i.curso_id = c.id
+      LEFT JOIN bloque b ON i.bloque_id = b.id
+      LEFT JOIN becas ON i.id_beca = becas.id
+      -- Estadísticas de compromisos por estudiante
+      LEFT JOIN (
+        SELECT 
+          id_estudiante,
+          COUNT(*) as total_compromisos,
+          SUM(CASE WHEN estado_compromiso = 'concluido' THEN 1 ELSE 0 END) as compromisos_concluidos,
+          SUM(CASE WHEN estado_compromiso = 'activo' THEN 1 ELSE 0 END) as compromisos_activos
+        FROM compromiso_economico
+        GROUP BY id_estudiante
+      ) comp_stats ON e.id = comp_stats.id_estudiante
+      WHERE ce.estado_compromiso = 'concluido' 
+        AND e.estado_id = 1
+      ORDER BY e.nombre, e.apellido_paterno, ce.fecha_cambio_estado DESC
     `);
     res.json(rows);
   } catch (error) {
-    res.status(500).json({ ok: false, message: 'Error al obtener estudiantes', error: error.message });
+    res.status(500).json({ ok: false, message: 'Error al obtener compromisos concluidos', error: error.message });
   }
 });
 
@@ -2798,7 +3060,7 @@ app.get('/api/estudiantes-tienda', authMiddleware, async (req, res) => {
       SELECT DISTINCT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
              e.ci_estudiante, e.codigo_estudiante, e.estado
       FROM estudiantes e
-      WHERE e.estado = 'activo'
+      WHERE e.estado_id = 1
       ORDER BY e.nombre, e.apellido_paterno
     `);
     res.json(rows);
@@ -2806,6 +3068,7 @@ app.get('/api/estudiantes-tienda', authMiddleware, async (req, res) => {
     res.status(500).json({ ok: false, message: 'Error al obtener estudiantes para tienda', error: error.message });
   }
 });
+
 
 // Obtener un estudiante por ID (con JOIN)
 app.get('/api/estudiantes/:id', async (req, res) => {
@@ -2819,7 +3082,7 @@ app.get('/api/estudiantes/:id', async (req, res) => {
       LEFT JOIN nivel n ON i.nivel_id = n.id
       LEFT JOIN curso c ON i.curso_id = c.id
       LEFT JOIN bloque b ON i.bloque_id = b.id
-      WHERE e.id = ? AND e.estado = 'activo'
+      WHERE e.id = ? AND e.estado_id = 1
     `, [req.params.id]);
     if (rows.length === 0) {
       return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
@@ -2843,7 +3106,7 @@ app.get('/api/estudiantes/buscar-por-ci/:ci', async (req, res) => {
       LEFT JOIN nivel n ON i.nivel_id = n.id
       LEFT JOIN curso c ON i.curso_id = c.id
       LEFT JOIN bloque b ON i.bloque_id = b.id
-      WHERE (e.ci_padre = ? OR e.ci_madre = ?) AND e.estado = 'activo'
+      WHERE (e.ci_padre = ? OR e.ci_madre = ?) AND e.estado_id = 1
       LIMIT 1
     `, [ci, ci]);
     if (rows.length === 0) {
@@ -2878,7 +3141,7 @@ app.get('/api/estudiantes/buscar-por-nombre', async (req, res) => {
       query += ' AND e.apellido_materno LIKE ?';
       params.push(`%${apellido_materno}%`);
     }
-    query += ' AND e.estado = "activo" LIMIT 1';
+    query += ' AND e.estado_id = 1 LIMIT 1';
     const [rows] = await pool.query(query, params);
     if (rows.length === 0) {
       return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
@@ -2903,7 +3166,7 @@ app.get('/api/estudiantes/buscar-por-ci-estudiante/:ci', async (req, res) => {
       LEFT JOIN curso c ON i.curso_id = c.id
       LEFT JOIN bloque b ON i.bloque_id = b.id
       WHERE TRIM(LEADING '0' FROM REPLACE(e.ci_estudiante, ' ', '')) = TRIM(LEADING '0' FROM REPLACE(?, ' ', ''))
-        AND e.estado = 'activo'
+        AND e.estado_id = 1
       LIMIT 1
     `, [ci]);
     if (rows.length === 0) {
@@ -2918,7 +3181,13 @@ app.get('/api/estudiantes/buscar-por-ci-estudiante/:ci', async (req, res) => {
 // Crear nuevo estudiante con inscripción
 app.post('/api/estudiantes', authMiddleware, async (req, res) => {
   try {
-    console.log('Datos recibidos para inscripción:', req.body);
+    console.log('=== DATOS RECIBIDOS DEL FRONTEND ===');
+    console.log('Cuerpo completo de la petición:', JSON.stringify(req.body, null, 2));
+    console.log('Campos específicos:');
+    console.log('- nombre:', req.body.nombre);
+    console.log('- ci_estudiante:', req.body.ci_estudiante);
+    console.log('- fecha_nacimiento:', req.body.fecha_nacimiento);
+    console.log('=====================================');
     
     const {
       nombre, apellido_paterno, apellido_materno, ci_estudiante, 
@@ -2933,16 +3202,16 @@ app.post('/api/estudiantes', authMiddleware, async (req, res) => {
     } = req.body;
 
     // Validaciones básicas
-    if (!nombre || !ci_estudiante) {
+    if (!nombre || !ci_estudiante || !fecha_nacimiento) {
       return res.status(400).json({ 
         ok: false, 
-        message: 'Los campos nombre y CI del estudiante son obligatorios' 
+        message: 'Los campos nombre, CI del estudiante y fecha de nacimiento son obligatorios' 
       });
     }
 
     // Verificar si ya existe un estudiante con el mismo CI
     const [existingStudent] = await pool.query(
-      'SELECT id FROM estudiantes WHERE ci_estudiante = ? AND estado = "activo"',
+      'SELECT id FROM estudiantes WHERE ci_estudiante = ? AND estado_id = 1',
       [ci_estudiante]
     );
 
@@ -2983,28 +3252,32 @@ app.post('/api/estudiantes', authMiddleware, async (req, res) => {
 
       const estudianteId = estudianteResult.insertId;
 
-      // Insertar inscripción
-      const [inscripcionResult] = await pool.query(
-        `INSERT INTO inscripciones (
-          estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
-          turno, fecha_inscripcion, id_beca
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          estudianteId, codigo_estudiante, nivel_id, curso_id, bloque_id, 
-          turno, fecha_inscripcion, id_beca
-        ]
-      );
+      // Insertar inscripción solo si se proporcionan los datos necesarios
+      if (nivel_id && curso_id && bloque_id) {
+        const [inscripcionResult] = await pool.query(
+          `INSERT INTO inscripciones (
+            estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+            turno, fecha_inscripcion, id_beca
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            estudianteId, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+            turno, fecha_inscripcion, id_beca
+          ]
+        );
+      }
 
       await pool.query('COMMIT');
 
-      console.log('Estudiante e inscripción creados exitosamente con ID:', estudianteId);
-      res.json({ ok: true, id: estudianteId, message: 'Estudiante e inscripción creados exitosamente' });
+      const message = (nivel_id && curso_id && bloque_id) 
+        ? 'Estudiante e inscripción creados exitosamente'
+        : 'Estudiante creado exitosamente (sin inscripción)';
+      
+      res.json({ ok: true, id: estudianteId, message });
     } catch (error) {
       await pool.query('ROLLBACK');
       throw error;
     }
   } catch (error) {
-    console.error('Error al crear estudiante e inscripción:', error);
     
     // Manejo específico de errores de MySQL
     if (error.code === 'ER_DUP_ENTRY') {
@@ -3017,7 +3290,14 @@ app.post('/api/estudiantes', authMiddleware, async (req, res) => {
     if (error.code === 'ER_NO_REFERENCED_ROW_2') {
       return res.status(400).json({ 
         ok: false, 
-        message: 'Error: Nivel, curso o bloque seleccionado no existe' 
+        message: 'Error: Nivel, curso, bloque o beca seleccionado no existe' 
+      });
+    }
+    
+    if (error.code === 'ER_BAD_NULL_ERROR') {
+      return res.status(400).json({ 
+        ok: false, 
+        message: 'Faltan campos obligatorios en el formulario' 
       });
     }
 
@@ -3029,7 +3309,6 @@ app.post('/api/estudiantes', authMiddleware, async (req, res) => {
   }
 });
 
-// Actualizar estudiante e inscripción
 app.put('/api/estudiantes/:id', async (req, res) => {
   try {
     const {
@@ -3120,7 +3399,7 @@ app.put('/api/estudiantes/:id', async (req, res) => {
 // Eliminar estudiante (cambiar estado a inactivo)
 app.delete('/api/estudiantes/:id', async (req, res) => {
   try {
-    await pool.query('UPDATE estudiantes SET estado = "inactivo" WHERE id = ?', [req.params.id]);
+    await pool.query('UPDATE estudiantes SET estado_id = 2 WHERE id = ?', [req.params.id]);
     res.json({ ok: true, message: 'Estudiante eliminado exitosamente' });
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al eliminar estudiante', error: error.message });
@@ -3147,7 +3426,7 @@ app.get('/api/estudiantes-lista', authMiddleware, async (req, res) => {
       LEFT JOIN inscripciones i ON e.id = i.estudiante_id AND i.estado = 'activo'
       LEFT JOIN nivel n ON i.nivel_id = n.id
       LEFT JOIN curso c ON i.curso_id = c.id
-      WHERE e.estado = 'activo'
+      WHERE e.estado_id = 1
       ORDER BY e.nombre, e.apellido_paterno
     `);
     res.json({ ok: true, estudiantes: rows });
@@ -3159,7 +3438,7 @@ app.get('/api/estudiantes-lista', authMiddleware, async (req, res) => {
 // Endpoint para cantidad de estudiantes inscritos
 app.get('/api/dashboard/estudiantes-count', async (req, res) => {
   try {
-    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM estudiantes WHERE estado = 'activo'");
+    const [rows] = await pool.query("SELECT COUNT(*) AS count FROM estudiantes WHERE estado_id = 1");
     res.json({ count: rows[0].count });
   } catch (error) {
     res.status(500).json({ ok: false, message: 'Error al obtener cantidad de estudiantes', error: error.message });
@@ -3191,7 +3470,7 @@ app.post('/api/inscripciones', authMiddleware, async (req, res) => {
 
     // Verificar que el estudiante existe y está activo
     const [estudiante] = await pool.query(
-      'SELECT id, nombre, apellido_paterno, apellido_materno FROM estudiantes WHERE id = ? AND estado = "activo"',
+      'SELECT id, nombre, apellido_paterno, apellido_materno FROM estudiantes WHERE id = ? AND estado_id = 1',
       [estudiante_id]
     );
 

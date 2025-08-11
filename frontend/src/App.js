@@ -5,6 +5,7 @@ import Login from './pages/Login';
 import Index from './pages/Index';
 import Usuarios from './pages/Usuarios';
 import Almacenes from './pages/Almacenes';
+import Productos from './pages/Productos';
 import IngresosAcademicos from './pages/IngresosAcademicos';
 import MovimientosGastos from './pages/MovimientosGastos';
 import Reportes from './pages/Reportes';
@@ -14,6 +15,9 @@ import InventarioAlmacen from './pages/InventarioAlmacen';
 import ReportesVentasInventario from './pages/ReportesVentasInventario';
 import ResumenGananciasPerdidas from './pages/ResumenGananciasPerdidas';
 import Tienda from './pages/Tienda';
+import SistemaBancario from './pages/SistemaBancario';
+import ReportesBancarios from './pages/ReportesBancarios';
+import DashboardDirector from './pages/DashboardDirector';
 import Layout from './components/Layout';
 
 // Importar estilos responsivos personalizados
@@ -92,6 +96,16 @@ function App() {
             } 
           />
           
+          {/* Gestión de productos - Administrador y tienda */}
+          <Route 
+            path="productos" 
+            element={
+              <ProtectedRoute allowedRoles={['administrador', 'tienda']}>
+                <Productos />
+              </ProtectedRoute>
+            } 
+          />
+          
           {/* Ingresos académicos - Todos los roles */}
           <Route path="ingresos-academicos" element={<IngresosAcademicos />} />
           
@@ -163,6 +177,37 @@ function App() {
             } 
           />
           
+          {/* === SISTEMA BANCARIO INTERNO === */}
+          
+          {/* Dashboard específico para directores */}
+          <Route 
+            path="dashboard-director" 
+            element={
+              <ProtectedRoute allowedRoles={['director']}>
+                <DashboardDirector />
+              </ProtectedRoute>
+            } 
+          />
+          
+          {/* Dashboard del sistema bancario - Administrador y director */}
+          <Route 
+            path="sistema-bancario" 
+            element={
+              <ProtectedRoute allowedRoles={['administrador', 'director']}>
+                <SistemaBancario />
+              </ProtectedRoute>
+            }
+          />
+          
+          {/* Reportes bancarios - Solo administrador */}
+          <Route 
+            path="reportes-bancarios" 
+            element={
+              <ProtectedRoute allowedRoles={['administrador']}>
+                <ReportesBancarios />
+              </ProtectedRoute>
+            } 
+          />
 
         </Route>
         

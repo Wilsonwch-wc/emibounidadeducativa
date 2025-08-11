@@ -162,6 +162,7 @@ function IngresosAcademicos() {
           <i className="fas fa-bars"></i>
         </button>
       </div>
+      
       <form className="row g-3 mb-4" onSubmit={handleFiltrar}>
         <div className="col-md-3">
           <label className="form-label">Fecha inicio</label>

@@ -18,6 +18,16 @@ class AuthService {
     return user ? JSON.parse(user) : null;
   }
 
+  // Alias para compatibilidad
+  static getCurrentUser() {
+    return this.getUser();
+  }
+
+  // Alias para compatibilidad
+  static getUserInfo() {
+    return this.getUser();
+  }
+
   // Verificar si está autenticado
   static isAuthenticated() {
     const token = this.getToken();
@@ -94,3 +104,6 @@ class AuthService {
 }
 
 export default AuthService;
+
+// Exportación nombrada para compatibilidad
+export const authService = AuthService;

@@ -25,12 +25,29 @@ import ReporteProductos from './ReporteProductos';
 import ReporteVentas from './ReporteVentas';
 import Dashboard from './Dashboard';
 import ModoDispositivo from '../components/modoDispositivo';
+// IMPORTS SISTEMA BANCARIO
+import SistemaBancario from './SistemaBancario';
+import ReportesBancarios from './ReportesBancarios';
+import DashboardDirector from './DashboardDirector';
 
 // Componente wrapper que usa useNavigate dentro del Router
 function IndexContent({ onLogout, user }) {
   const [stats, setStats] = useState({ estudiantes: 0, compromisos: 0, usuarios: 0 });
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [gestionProductosOpen, setGestionProductosOpen] = useState(false);
+  const [sistemaBancarioOpen, setSistemaBancarioOpen] = useState(false);
+  const [sistemaBancarioDirectorOpen, setSistemaBancarioDirectorOpen] = useState(false);
+  const [administracionAcademicaOpen, setAdministracionAcademicaOpen] = useState(false);
+  const [gestionInscripcionesOpen, setGestionInscripcionesOpen] = useState(false);
   const navigate = useNavigate();
+  
+  // Redireccionar directores a su dashboard específico
+  useEffect(() => {
+    if (user.rol === 'director' && window.location.hash === '#/') {
+      navigate('/dashboard-director');
+    }
+  }, [user.rol, navigate]);
+
   useEffect(() => {
     async function fetchStats() {
       try {
@@ -124,6 +141,36 @@ function IndexContent({ onLogout, user }) {
     if (onLogout) onLogout();
   };
 
+  // Función para manejar el menú desplegable de Gestión Productos
+  const toggleGestionProductos = (e) => {
+    e.preventDefault();
+    setGestionProductosOpen(!gestionProductosOpen);
+  };
+
+  // Función para manejar el menú desplegable de Sistema Bancario
+  const toggleSistemaBancario = (e) => {
+    e.preventDefault();
+    setSistemaBancarioOpen(!sistemaBancarioOpen);
+  };
+
+  // Función para manejar el menú desplegable de Sistema Bancario para directores
+  const toggleSistemaBancarioDirector = (e) => {
+    e.preventDefault();
+    setSistemaBancarioDirectorOpen(!sistemaBancarioDirectorOpen);
+  };
+
+  // Función para manejar el menú desplegable de Administración Académica
+  const toggleAdministracionAcademica = (e) => {
+    e.preventDefault();
+    setAdministracionAcademicaOpen(!administracionAcademicaOpen);
+  };
+
+  // Función para manejar el menú desplegable de Gestión Inscripciones
+  const toggleGestionInscripciones = (e) => {
+    e.preventDefault();
+    setGestionInscripcionesOpen(!gestionInscripcionesOpen);
+  };
+
   return (
     <>
         <div className="wrapper">
@@ -167,58 +214,251 @@ function IndexContent({ onLogout, user }) {
                   </span>
                   <h4 className="text-section">Menú</h4>
                 </li>
-                {(user.rol === 'administrador' || user.rol === 'director') && (
+                {/* Menú específico para administradores */}
+                {user.rol === 'administrador' && (
                   <>
-                    <li className="nav-item">
-                      <Link to="/usuarios" className="nav-link">
-                        <i className="fas fa-users"></i>
-                        <p>Usuarios</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/estudiantes" className="nav-link">
-                        <i className="fas fa-list"></i>
-                        <p>Estudiantes</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/becas" className="nav-link">
-                        <i className="fas fa-gift"></i>
-                        <p>Becas</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/compromiso" className="nav-link">
-                        <i className="fas fa-file-invoice-dollar"></i>
-                        <p>Compromiso Económico</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/academia" className="nav-link">
+                    {/* ADMINISTRACIÓN ACADÉMICA */}
+                    <li className={`nav-item ${administracionAcademicaOpen ? 'submenu' : ''}`}>
+                      <a 
+                        href="#" 
+                        onClick={toggleAdministracionAcademica}
+                        className={administracionAcademicaOpen ? '' : 'collapsed'} 
+                        aria-expanded={administracionAcademicaOpen}
+                      >
                         <i className="fas fa-graduation-cap"></i>
-                        <p>Academia</p>
-                      </Link>
+                        <p>Administración Académica</p>
+                        <span className="caret"></span>
+                      </a>
+                      <div className={`collapse ${administracionAcademicaOpen ? 'show' : ''}`} id="administracion-academica">
+                        <ul className="nav nav-collapse">
+                          <li>
+                            <Link to="/usuarios">
+                              <span className="sub-item">Usuarios</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/becas">
+                              <span className="sub-item">Becas</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/academia">
+                              <span className="sub-item">Academia</span>
+                            </Link>
+                          </li>
+                        </ul>
+                      </div>
+                    </li>
+                    {/* GESTIÓN INSCRIPCIONES */}
+                    <li className={`nav-item ${gestionInscripcionesOpen ? 'submenu' : ''}`}>
+                      <a 
+                        href="#" 
+                        onClick={toggleGestionInscripciones}
+                        className={gestionInscripcionesOpen ? '' : 'collapsed'} 
+                        aria-expanded={gestionInscripcionesOpen}
+                      >
+                        <i className="fas fa-clipboard-list"></i>
+                        <p>Gestión Inscripciones</p>
+                        <span className="caret"></span>
+                      </a>
+                      <div className={`collapse ${gestionInscripcionesOpen ? 'show' : ''}`} id="gestion-inscripciones">
+                        <ul className="nav nav-collapse">
+                          <li>
+                            <Link to="/estudiantes">
+                              <span className="sub-item">Estudiantes</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/compromiso">
+                              <span className="sub-item">Compromiso Económico</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/reportes">
+                              <span className="sub-item">Reportes</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/ingresos-academicos">
+                              <span className="sub-item">Ingresos Académicos</span>
+                            </Link>
+                          </li>
+                        </ul>
+                      </div>
+                    </li>
+                    {/* GESTIÓN PRODUCTOS - Nuevo menú desplegable con funcionalidad personalizada */}
+                    <li className={`nav-item ${gestionProductosOpen ? 'submenu' : ''}`}>
+                      <a 
+                        href="#" 
+                        onClick={toggleGestionProductos}
+                        className={gestionProductosOpen ? '' : 'collapsed'} 
+                        aria-expanded={gestionProductosOpen}
+                      >
+                        <i className="fas fa-shopping-cart"></i>
+                        <p>Gestión Productos</p>
+                        <span className="caret"></span>
+                      </a>
+                      <div className={`collapse ${gestionProductosOpen ? 'show' : ''}`} id="gestion-productos">
+                        <ul className="nav nav-collapse">
+                          <li>
+                            <Link to="/almacenes">
+                              <span className="sub-item">Almacén</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/productos">
+                              <span className="sub-item">Productos</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/movimientos-gastos">
+                              <span className="sub-item">Movimientos Gastos</span>
+                            </Link>
+                          </li>
+                        </ul>
+                      </div>
+                    </li>
+                    {/* SISTEMA BANCARIO COMPLETO PARA ADMINISTRADORES */}
+                    <li className={`nav-item ${sistemaBancarioOpen ? 'submenu' : ''}`}>
+                      <a 
+                        href="#" 
+                        onClick={toggleSistemaBancario}
+                        className={sistemaBancarioOpen ? '' : 'collapsed'} 
+                        aria-expanded={sistemaBancarioOpen}
+                      >
+                        <i className="fas fa-university"></i>
+                        <p>Sistema Bancario</p>
+                        <span className="caret"></span>
+                      </a>
+                      <div className={`collapse ${sistemaBancarioOpen ? 'show' : ''}`} id="bancario">
+                        <ul className="nav nav-collapse">
+                          <li>
+                            <Link to="/sistema-bancario">
+                              <span className="sub-item">Dashboard Bancario</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/reportes-bancarios">
+                              <span className="sub-item">Reportes Bancarios</span>
+                            </Link>
+                          </li>
+                        </ul>
+                      </div>
                     </li>
                     <li className="nav-item">
-                      <Link to="/almacenes" className="nav-link">
-                        <i className="fas fa-warehouse"></i>
-                        <p>Almacenes</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/productos" className="nav-link">
-                        <i className="fas fa-boxes"></i>
-                        <p>Productos</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/movimientos-gastos" className="nav-link">
-                        <i className="fas fa-money-bill-wave"></i>
-                        <p>Movimiento de Gastos</p>
+                      <Link to="/cerrar-sesion" className="nav-link" onClick={e => { e.preventDefault(); if (onLogout) onLogout(); }}>
+                        <i className="fas fa-sign-out-alt"></i>
+                        <p>Cerrar Sesión</p>
                       </Link>
                     </li>
                   </>
                 )}
+
+                {/* Menú específico para directores - Panel de Dirección y Sistema Bancario */}
+                {user.rol === 'director' && (
+                  <>
+                    <li className="nav-item">
+                      <Link to="/dashboard-director" className="nav-link">
+                        <i className="fas fa-user-tie"></i>
+                        <p>Panel de Dirección</p>
+                      </Link>
+                    </li>
+                    {/* GESTIÓN INSCRIPCIONES PARA DIRECTORES */}
+                    <li className={`nav-item ${gestionInscripcionesOpen ? 'submenu' : ''}`}>
+                      <a 
+                        href="#" 
+                        onClick={toggleGestionInscripciones}
+                        className={gestionInscripcionesOpen ? '' : 'collapsed'} 
+                        aria-expanded={gestionInscripcionesOpen}
+                      >
+                        <i className="fas fa-clipboard-list"></i>
+                        <p>Gestión Inscripciones</p>
+                        <span className="caret"></span>
+                      </a>
+                      <div className={`collapse ${gestionInscripcionesOpen ? 'show' : ''}`} id="gestion-inscripciones-director">
+                        <ul className="nav nav-collapse">
+                          <li>
+                            <Link to="/estudiantes">
+                              <span className="sub-item">Estudiantes</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/compromiso">
+                              <span className="sub-item">Compromiso Económico</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/reportes">
+                              <span className="sub-item">Reportes</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/ingresos-academicos">
+                              <span className="sub-item">Ingresos Académicos</span>
+                            </Link>
+                          </li>
+                        </ul>
+                      </div>
+                    </li>
+                    {/* ADMINISTRACIÓN ACADÉMICA PARA DIRECTORES */}
+                    <li className={`nav-item ${administracionAcademicaOpen ? 'submenu' : ''}`}>
+                      <a 
+                        href="#" 
+                        onClick={toggleAdministracionAcademica}
+                        className={administracionAcademicaOpen ? '' : 'collapsed'} 
+                        aria-expanded={administracionAcademicaOpen}
+                      >
+                        <i className="fas fa-graduation-cap"></i>
+                        <p>Administración Académica</p>
+                        <span className="caret"></span>
+                      </a>
+                      <div className={`collapse ${administracionAcademicaOpen ? 'show' : ''}`} id="administracion-academica-director">
+                        <ul className="nav nav-collapse">
+                          <li>
+                            <Link to="/becas">
+                              <span className="sub-item">Becas</span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link to="/academia">
+                              <span className="sub-item">Academia</span>
+                            </Link>
+                          </li>
+                        </ul>
+                      </div>
+                    </li>
+                    {/* SISTEMA BANCARIO PARA DIRECTORES */}
+                    <li className={`nav-item ${sistemaBancarioDirectorOpen ? 'submenu' : ''}`}>
+                      <a 
+                        href="#" 
+                        onClick={toggleSistemaBancarioDirector}
+                        className={sistemaBancarioDirectorOpen ? '' : 'collapsed'} 
+                        aria-expanded={sistemaBancarioDirectorOpen}
+                      >
+                        <i className="fas fa-university"></i>
+                        <p>Sistema Bancario</p>
+                        <span className="caret"></span>
+                      </a>
+                      <div className={`collapse ${sistemaBancarioDirectorOpen ? 'show' : ''}`} id="bancario-director">
+                        <ul className="nav nav-collapse">
+                          <li>
+                            <Link to="/sistema-bancario">
+                              <span className="sub-item">Dashboard Bancario</span>
+                            </Link>
+                          </li>
+                        </ul>
+                      </div>
+                    </li>
+                    <li className="nav-item">
+                      <Link to="/cerrar-sesion" className="nav-link" onClick={e => { e.preventDefault(); if (onLogout) onLogout(); }}>
+                        <i className="fas fa-sign-out-alt"></i>
+                        <p>Cerrar Sesión</p>
+                      </Link>
+                    </li>
+                  </>
+                )}
+
+                {/* Menú para tienda */}
                 {user.rol === 'tienda' && (
                   <>
                     <li className="nav-item">
@@ -231,29 +471,6 @@ function IndexContent({ onLogout, user }) {
                       <Link to="/reporte-ventas" className="nav-link">
                         <i className="fas fa-file-invoice-dollar"></i>
                         <p>Reporte de ventas</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/cerrar-sesion" className="nav-link" onClick={e => { e.preventDefault(); if (onLogout) onLogout(); }}>
-                        <i className="fas fa-sign-out-alt"></i>
-                        <p>Cerrar Sesión</p>
-                      </Link>
-                    </li>
-                  </>
-                )}
-                {/* Opciones comunes solo para administrador y director */}
-                {(user.rol === 'administrador' || user.rol === 'director') && (
-                  <>
-                    <li className="nav-item">
-                      <Link to="/reportes" className="nav-link">
-                        <i className="fas fa-chart-bar"></i>
-                        <p>Reportes</p>
-                      </Link>
-                    </li>
-                    <li className="nav-item">
-                      <Link to="/ingresos-academicos" className="nav-link">
-                        <i className="fas fa-university"></i>
-                        <p>Ingresos Académicos</p>
                       </Link>
                     </li>
                     <li className="nav-item">
@@ -288,11 +505,14 @@ function IndexContent({ onLogout, user }) {
         <div className="main-panel" style={{ marginLeft: window.innerWidth < 992 ? '0' : undefined }}>
           <div className="container" style={{ paddingTop: window.innerWidth < 992 ? '80px' : undefined }}>
             <Routes>
-              {/* Modificar la ruta principal para mostrar el Dashboard cuando el usuario es de tienda */}
+              {/* Ruta principal con dashboards específicos por rol */}
               <Route path="/" element={
                 user.rol === 'tienda' ? (
                   <Dashboard />
+                ) : user.rol === 'director' ? (
+                  <DashboardDirector />
                 ) : (
+                  // Dashboard para administradores
                   <div className="row">
                     <div className="col-12">
                       <div className="row g-4 mb-4">
@@ -347,13 +567,25 @@ function IndexContent({ onLogout, user }) {
                   <Route path="/reporte-ventas" element={<ReporteVentas />} />
                 </>
               )}
-              {/* Rutas comunes para ambos roles */}
-              {user.rol !== 'tienda' && (
+              {/* Rutas específicas para directores */}
+              {user.rol === 'director' && (
+                <>
+                  <Route path="/dashboard-director" element={<DashboardDirector />} />
+                  {/* RUTAS SISTEMA BANCARIO PARA DIRECTORES */}
+                  <Route path="/sistema-bancario" element={<SistemaBancario />} />
+                </>
+              )}
+              {/* Rutas específicas para administradores */}
+              {user.rol === 'administrador' && (
                 <>
                   <Route path="/reportes" element={<Reportes />} />
                   <Route path="/ingresos-academicos" element={<IngresosAcademicos />} />
+                  {/* RUTAS SISTEMA BANCARIO */}
+                  <Route path="/sistema-bancario" element={<SistemaBancario />} />
+                  <Route path="/reportes-bancarios" element={<ReportesBancarios />} />
                 </>
               )}
+
               <Route path="/cerrar-sesion" element={<CerrarSesion />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

@@ -69,6 +69,10 @@ const Compromiso = () => {
   const [mostrarInscripciones, setMostrarInscripciones] = useState(false);
   const [inscripcionSeleccionada, setInscripcionSeleccionada] = useState(null);
 
+  // Estados para pagos mensuales y material didáctico
+  const [pagosMensuales, setPagosMensuales] = useState([]);
+  const [materialDidactico, setMaterialDidactico] = useState([]);
+
   // Estados para el menú hamburguesa
   const [menuHamburguesaVisible, setMenuHamburguesaVisible] = useState(false);
   const [userInfo, setUserInfo] = useState(null);
@@ -202,9 +206,20 @@ const Compromiso = () => {
       });
       const data = await res.json();
       const filtro = valor.trim().toLowerCase();
-      const coincidencias = data.filter(est =>
-        (`${est.nombre} ${est.apellido_paterno || ''} ${est.apellido_materno || ''}`.toLowerCase().includes(filtro))
-      );
+      
+      // Filtrar estudiantes que coincidan con el nombre Y que tengan inscripciones activas completas
+      const coincidencias = data.filter(est => {
+        const nombreCompleto = `${est.nombre} ${est.apellido_paterno || ''} ${est.apellido_materno || ''}`.toLowerCase();
+        const coincideNombre = nombreCompleto.includes(filtro);
+        const tieneInscripcionCompleta = est.nivel_nombre && 
+                                       est.curso_nombre && 
+                                       est.bloque_nombre &&
+                                       est.estado_inscripcion === 'activo' &&
+                                       est.nivel_id && 
+                                       est.curso_id;
+        
+        return coincideNombre && tieneInscripcionCompleta;
+      });
       
       // Eliminar duplicaciones por estudiante (agrupar por ID)
       const estudiantesUnicos = [];
@@ -218,7 +233,7 @@ const Compromiso = () => {
       });
       
       if (estudiantesUnicos.length === 0) {
-        setError("No se encontraron estudiantes con ese nombre");
+        setError("No se encontraron estudiantes activos con inscripciones vigentes");
       }
       setResultados(estudiantesUnicos);
     } catch {
@@ -302,10 +317,21 @@ const Compromiso = () => {
       
       if (res.ok) {
         const inscripcionesData = await res.json();
-        setInscripciones(inscripcionesData);
+        
+        // Filtrar solo inscripciones completas y activas
+        const inscripcionesCompletas = inscripcionesData.filter(inscripcion => 
+          inscripcion.nivel_nombre && 
+          inscripcion.curso_nombre && 
+          inscripcion.bloque_nombre &&
+          inscripcion.estado === 'activo' &&
+          inscripcion.nivel_id && 
+          inscripcion.curso_id
+        );
+        
+        setInscripciones(inscripcionesCompletas);
         
         // Siempre mostrar las inscripciones para que el usuario pueda elegir
-        if (inscripcionesData.length > 0) {
+        if (inscripcionesCompletas.length > 0) {
           setMostrarInscripciones(true);
           setInscripcionSeleccionada(null); // Limpiar selección previa
         }
@@ -350,7 +376,9 @@ const Compromiso = () => {
       
       if (!res.ok) { 
         setCompromiso(null); 
-        setPagos([]); 
+        setPagos([]);
+        setPagosMensuales([]);
+        setMaterialDidactico([]);
         return; 
       }
       
@@ -369,6 +397,28 @@ const Compromiso = () => {
         });
         const pagos = await resPagos.json();
         setPagos(pagos);
+
+        // Cargar detalles de pagos mensuales y material didáctico
+        try {
+          const resDetalle = await fetch(`http://${window.location.hostname}:3001/api/compromiso-economico/${compromiso.id}/detalle-pagos`, {
+            headers: {
+              'Authorization': `Bearer ${token}`
+            }
+          });
+          
+          if (resDetalle.ok) {
+            const detalleData = await resDetalle.json();
+            setPagosMensuales(detalleData.pagosMensuales || []);
+            setMaterialDidactico(detalleData.materialDidactico || []);
+          } else {
+            setPagosMensuales([]);
+            setMaterialDidactico([]);
+          }
+        } catch (error) {
+          console.error('Error cargando detalle de pagos:', error);
+          setPagosMensuales([]);
+          setMaterialDidactico([]);
+        }
         
         // Automáticamente mostrar las secciones cuando hay un compromiso
         setShowCompromiso(true);
@@ -377,6 +427,8 @@ const Compromiso = () => {
         setShowSaldos(true);
       } else {
         setPagos([]);
+        setPagosMensuales([]);
+        setMaterialDidactico([]);
         // Si no hay compromiso, solo mostrar datos del estudiante
         setShowDatosEstudiante(true);
         setShowCompromiso(false);
@@ -392,7 +444,9 @@ const Compromiso = () => {
       }
     } catch (error) { 
       setCompromiso(null); 
-      setPagos([]); 
+      setPagos([]);
+      setPagosMensuales([]);
+      setMaterialDidactico([]);
     }
   };
 
@@ -760,9 +814,34 @@ const Compromiso = () => {
   // Cálculos de saldos
   const pagadoCuotas = pagos.filter(p => p.tipo_pago === 'cuota' || p.tipo_pago === 'ambos').reduce((sum, p) => sum + Number(p.monto), 0);
   const pagadoMaterial = pagos.filter(p => p.tipo_pago === 'material' || p.tipo_pago === 'ambos').reduce((sum, p) => sum + Number(p.monto), 0);
-  const saldoCuotas = compromiso ? compromiso.total_cuotas - pagadoCuotas : 0;
-  const saldoMaterial = compromiso ? compromiso.total_material - pagadoMaterial : 0;
-  const saldoTotal = compromiso ? compromiso.total_general - (pagadoCuotas + pagadoMaterial) : 0;
+  
+  // Si el compromiso está concluido, los saldos deben ser 0
+  const saldoCuotas = compromiso ? (() => {
+    if (compromiso.estado_compromiso === 'concluido') return 0;
+    
+    // Usar datos de pagosMensuales si están disponibles
+    if (pagosMensuales && pagosMensuales.length > 0) {
+      return pagosMensuales.reduce((total, pago) => total + (pago.saldo_pendiente || 0), 0);
+    }
+    
+    // Fallback al método anterior
+    return compromiso.total_cuotas - pagadoCuotas;
+  })() : 0;
+
+  const saldoMaterial = compromiso ? (() => {
+    if (compromiso.estado_compromiso === 'concluido') return 0;
+    
+    // Usar datos de materialDidactico si están disponibles
+    if (materialDidactico && materialDidactico.length > 0) {
+      return materialDidactico.reduce((total, material) => total + (material.saldo_pendiente || 0), 0);
+    }
+    
+    // Fallback al método anterior
+    return compromiso.total_material - pagadoMaterial;
+  })() : 0;
+
+  const saldoTotal = compromiso ? 
+    (compromiso.estado_compromiso === 'concluido' ? 0 : saldoCuotas + saldoMaterial) : 0;
 
   // Ordenar todos los pagos por fecha
   const pagosOrdenados = [...pagos].sort((a, b) => new Date(a.fecha_pago) - new Date(b.fecha_pago));

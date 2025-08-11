@@ -20,6 +20,7 @@ function ListaInscriptos() {
   const [error, setError] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingInscripto, setEditingInscripto] = useState(null);
+  const [filtroActivo, setFiltroActivo] = useState('');
   // Nuevos estados para selects dependientes
   const [niveles, setNiveles] = useState([]);
   const [cursos, setCursos] = useState([]);
@@ -111,6 +112,12 @@ function ListaInscriptos() {
   // Hook para notificaciones
   const { notification, showSuccess, showError, hideNotification } = useNotification();
 
+  // Función para manejar cambios de filtro
+  const handleFiltroChange = (filtro) => {
+    setFiltroActivo(filtro);
+    cargarInscriptos(filtro);
+  };
+
   useEffect(() => {
     // Obtener información del usuario para el menú hamburguesa
     const user = AuthService.getUser();
@@ -143,11 +150,15 @@ function ListaInscriptos() {
     }
   }, [formPreinscripcion.nivel_id, formPreinscripcion.id_beca, formPreinscripcion.meses_beca]);
 
-  const cargarInscriptos = async () => {
+  const cargarInscriptos = async (filtro = '') => {
     try {
       setLoading(true);
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://${window.location.hostname}:3001/api/estudiantes`, {
+      const url = filtro 
+        ? `http://${window.location.hostname}:3001/api/estudiantes?filtro=${filtro}`
+        : `http://${window.location.hostname}:3001/api/estudiantes`;
+      
+      const response = await fetch(url, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
@@ -979,7 +990,114 @@ function ListaInscriptos() {
         </div>
       )}
 
+      {/* Filtros */}
+      <div className="card mb-3">
+        <div className="card-header">
+          <h6 className="mb-0">
+            <i className="fas fa-filter me-2"></i>
+            Filtros de Estudiantes
+          </h6>
+        </div>
+        <div className="card-body">
+          <div className="row g-2">
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === '' ? 'btn-primary' : 'btn-outline-primary'}`}
+                onClick={() => handleFiltroChange('')}
+              >
+                <i className="fas fa-users me-1"></i>
+                Todos
+              </button>
+            </div>
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'con_nivel' ? 'btn-success' : 'btn-outline-success'}`}
+                onClick={() => handleFiltroChange('con_nivel')}
+              >
+                <i className="fas fa-check-circle me-1"></i>
+                Con Nivel
+              </button>
+            </div>
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'sin_nivel' ? 'btn-warning' : 'btn-outline-warning'}`}
+                onClick={() => handleFiltroChange('sin_nivel')}
+              >
+                <i className="fas fa-exclamation-circle me-1"></i>
+                Sin Nivel
+              </button>
+            </div>
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'con_curso' ? 'btn-info' : 'btn-outline-info'}`}
+                onClick={() => handleFiltroChange('con_curso')}
+              >
+                <i className="fas fa-book me-1"></i>
+                Con Curso
+              </button>
+            </div>
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'sin_curso' ? 'btn-secondary' : 'btn-outline-secondary'}`}
+                onClick={() => handleFiltroChange('sin_curso')}
+              >
+                <i className="fas fa-book-open me-1"></i>
+                Sin Curso
+              </button>
+            </div>
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'con_compromiso' ? 'btn-success' : 'btn-outline-success'}`}
+                onClick={() => handleFiltroChange('con_compromiso')}
+              >
+                <i className="fas fa-dollar-sign me-1"></i>
+                Con Compromiso
+              </button>
+            </div>
+          </div>
+          <div className="row g-2 mt-2">
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'sin_compromiso' ? 'btn-danger' : 'btn-outline-danger'}`}
+                onClick={() => handleFiltroChange('sin_compromiso')}
+              >
+                <i className="fas fa-times-circle me-1"></i>
+                Sin Compromiso
+              </button>
+            </div>
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'compromiso_activo' ? 'btn-primary' : 'btn-outline-primary'}`}
+                onClick={() => handleFiltroChange('compromiso_activo')}
+              >
+                <i className="fas fa-play-circle me-1"></i>
+                Compromiso Activo
+              </button>
+            </div>
+            <div className="col-md-2">
+              <button 
+                className={`btn w-100 ${filtroActivo === 'compromiso_concluido' ? 'btn-dark' : 'btn-outline-dark'}`}
+                onClick={() => handleFiltroChange('compromiso_concluido')}
+              >
+                <i className="fas fa-check-double me-1"></i>
+                Compromiso Concluido
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <h6 className="mb-0">
+            <i className="fas fa-list me-2"></i>
+            Lista de Estudiantes
+          </h6>
+          <div className="badge bg-primary fs-6">
+            {inscriptos.length} estudiante{inscriptos.length !== 1 ? 's' : ''} 
+            {filtroActivo && ` (filtro: ${filtroActivo.replace('_', ' ')})`}
+          </div>
+        </div>
         <div className="card-body">
           {inscriptos.length === 0 ? (
             <div className="text-center py-4">
@@ -998,6 +1116,10 @@ function ListaInscriptos() {
                     <th>CI Estudiante</th>
                     <th>Nivel</th>
                     <th>Curso</th>
+                    <th>Tiene Nivel</th>
+                    <th>Tiene Curso</th>
+                    <th>Tiene Compromiso</th>
+                    <th>Estado Compromiso</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
@@ -1011,6 +1133,32 @@ function ListaInscriptos() {
                       <td>{inscripto.ci_estudiante}</td>
                       <td>{inscripto.nivel_nombre || inscripto.nivel || ''}</td>
                       <td>{inscripto.curso_nombre || ''}</td>
+                      <td>
+                        <span className={`badge ${inscripto.tiene_nivel === 'Sí' ? 'bg-success' : 'bg-warning'}`}>
+                          {inscripto.tiene_nivel || 'No'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`badge ${inscripto.tiene_curso === 'Sí' ? 'bg-success' : 'bg-warning'}`}>
+                          {inscripto.tiene_curso || 'No'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`badge ${inscripto.tiene_compromiso === 'Sí' ? 'bg-success' : 'bg-danger'}`}>
+                          {inscripto.tiene_compromiso || 'No'}
+                        </span>
+                      </td>
+                      <td>
+                        {inscripto.estado_compromiso && (
+                          <span className={`badge ${
+                            inscripto.estado_compromiso === 'activo' ? 'bg-primary' : 
+                            inscripto.estado_compromiso === 'concluido' ? 'bg-dark' : 
+                            'bg-secondary'
+                          }`}>
+                            {inscripto.estado_compromiso}
+                          </span>
+                        )}
+                      </td>
                       <td>
                         {/* Botones de acciones CRUD aquí */}
                         <div className="btn-group" role="group">

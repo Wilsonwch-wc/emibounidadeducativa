@@ -29,8 +29,8 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
       ];
     }
 
-    // Para administrador y director
-    if (user?.rol === 'administrador' || user?.rol === 'director') {
+    // Para administrador - menú completo
+    if (user?.rol === 'administrador') {
       return [
         ...commonItems,
         {
@@ -82,6 +82,28 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
           icon: 'fas fa-university',
           label: 'Ingresos Académicos',
           path: 'ingresos-academicos'
+        },
+        {
+          icon: 'fas fa-university',
+          label: 'Sistema Bancario',
+          path: 'sistema-bancario'
+        },
+        {
+          icon: 'fas fa-chart-bar',
+          label: 'Reportes Bancarios',
+          path: 'reportes-bancarios'
+        }
+      ];
+    }
+
+    // Para director - solo Panel de Dirección
+    if (user?.rol === 'director') {
+      return [
+        ...commonItems,
+        {
+          icon: 'fas fa-user-tie',
+          label: 'Panel de Dirección',
+          path: 'dashboard-director'
         }
       ];
     }
