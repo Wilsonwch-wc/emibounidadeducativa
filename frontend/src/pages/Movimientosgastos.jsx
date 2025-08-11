@@ -10,6 +10,7 @@ import AuthService from '../services/authService';
 const MovimientosGastos = () => {
   const [activeTab, setActiveTab] = useState('egresos');
   const [loading, setLoading] = useState(false);
+  const [loadingData, setLoadingData] = useState(false);
   const [error, setError] = useState('');
   
   // Estados para filtros
@@ -94,7 +95,7 @@ const MovimientosGastos = () => {
 
   const fetchReporteEgresos = async () => {
     try {
-      setLoading(true);
+      setLoadingData(true);
       const token = localStorage.getItem('token');
       let url = `http://${window.location.hostname}:3001/api/reportes/inversion-ganancia?tipo=todos`;
       
@@ -128,13 +129,13 @@ const MovimientosGastos = () => {
       console.error('Error:', error);
       setError('Error de conexión');
     } finally {
-      setLoading(false);
+      setLoadingData(false);
     }
   };
 
   const fetchReporteIngresos = async () => {
     try {
-      setLoading(true);
+      setLoadingData(true);
       const token = localStorage.getItem('token');
       let url = `http://${window.location.hostname}:3001/api/ventas`;
       
@@ -188,7 +189,7 @@ const MovimientosGastos = () => {
       console.error('Error:', error);
       setError('Error de conexión');
     } finally {
-      setLoading(false);
+      setLoadingData(false);
     }
   };
 
@@ -200,6 +201,7 @@ const MovimientosGastos = () => {
   };
 
   const aplicarFiltros = () => {
+    setLoadingData(true);
     if (activeTab === 'egresos') {
       fetchReporteEgresos();
     } else {
@@ -215,6 +217,13 @@ const MovimientosGastos = () => {
       producto: '',
       formaPago: ''
     });
+    // Recargar datos después de limpiar filtros
+    setLoadingData(true);
+    if (activeTab === 'egresos') {
+      fetchReporteEgresos();
+    } else {
+      fetchReporteIngresos();
+    }
   };
 
   const exportarEgresosPDF = () => {
@@ -709,9 +718,16 @@ const MovimientosGastos = () => {
     return (
       <div className="container">
         <div className="page-inner">
-          <div className="d-flex align-items-center justify-content-center" style={{ minHeight: '400px' }}>
-            <div className="spinner-border text-primary" role="status">
-              <span className="sr-only">Cargando...</span>
+          <div className="d-flex align-items-center justify-content-center" style={{ minHeight: '500px' }}>
+            <div className="text-center">
+              <div className="spinner-border text-primary mb-3" role="status" style={{ width: '3rem', height: '3rem' }}>
+                <span className="sr-only">Cargando...</span>
+              </div>
+              <h5 className="text-muted mb-2">Cargando Reportes Financieros</h5>
+              <p className="text-muted">
+                <i className="fas fa-chart-line me-2"></i>
+                Analizando datos de {activeTab === 'egresos' ? 'inversión y productos' : 'ventas e ingresos'}...
+              </p>
             </div>
           </div>
         </div>
@@ -862,17 +878,71 @@ const MovimientosGastos = () => {
                 <button
                   className="btn btn-primary me-2"
                   onClick={aplicarFiltros}
+                  disabled={loadingData}
                 >
-                  <i className="fa fa-search me-2"></i>
-                  Aplicar Filtros
+                  {loadingData ? (
+                    <>
+                      <div className="spinner-border spinner-border-sm me-2" role="status"></div>
+                      Aplicando...
+                    </>
+                  ) : (
+                    <>
+                      <i className="fa fa-search me-2"></i>
+                      Aplicar Filtros
+                    </>
+                  )}
                 </button>
                 <button
-                  className="btn btn-secondary"
+                  className="btn btn-secondary me-2"
                   onClick={limpiarFiltros}
+                  disabled={loadingData}
                 >
                   <i className="fa fa-times me-2"></i>
                   Limpiar
                 </button>
+                <button
+                  className="btn btn-success me-2"
+                  onClick={() => {
+                    if (activeTab === 'egresos') {
+                      fetchReporteEgresos();
+                    } else {
+                      fetchReporteIngresos();
+                    }
+                  }}
+                  disabled={loadingData}
+                >
+                  {loadingData ? (
+                    <>
+                      <div className="spinner-border spinner-border-sm me-2" role="status"></div>
+                      Actualizando...
+                    </>
+                  ) : (
+                    <>
+                      <i className="fa fa-refresh me-2"></i>
+                      Actualizar
+                    </>
+                  )}
+                </button>
+                {activeTab === 'egresos' && reportesEgresos.length > 0 && (
+                  <button
+                    className="btn btn-info"
+                    onClick={exportarEgresosPDF}
+                    disabled={loadingData}
+                  >
+                    <i className="fa fa-file-pdf me-2"></i>
+                    Exportar PDF
+                  </button>
+                )}
+                {activeTab === 'ingresos' && reportesIngresos.length > 0 && (
+                  <button
+                    className="btn btn-info"
+                    onClick={exportarIngresosPDF}
+                    disabled={loadingData}
+                  >
+                    <i className="fa fa-file-pdf me-2"></i>
+                    Exportar PDF
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1028,57 +1098,86 @@ const MovimientosGastos = () => {
                        </tr>
                      </thead>
                      <tbody>
-                       {reportesEgresos.map((producto, index) => (
-                         <tr key={index} className="align-middle">
-                           <td className="text-center">
-                             {producto.imagen ? (
-                               <img
-                                 src={`http://${window.location.hostname}:3001/uploads/${producto.imagen}`}
-                                 alt={producto.nombre}
-                                 className="rounded-circle"
-                                 style={{ width: '50px', height: '50px', objectFit: 'cover' }}
-                                 onError={(e) => {
-                                   e.target.style.display = 'none';
+                       {reportesEgresos.length === 0 ? (
+                         <tr>
+                           <td colSpan="6" className="text-center py-5">
+                             <div className="d-flex flex-column align-items-center">
+                               <i className="fas fa-chart-line fa-3x text-muted mb-3"></i>
+                               <h5 className="text-muted mb-2">No hay datos de inversión disponibles</h5>
+                               <p className="text-muted mb-3">
+                                 No se encontraron productos con los filtros aplicados o no hay datos en el rango de fechas seleccionado.
+                               </p>
+                               <button 
+                                 className="btn btn-primary btn-sm"
+                                 onClick={() => {
+                                   limpiarFiltros();
+                                   fetchReportesEgresos();
                                  }}
-                               />
-                             ) : null}
-                           </td>
-                           <td>
-                             <div>
-                               <strong className="text-dark">{producto.nombre}</strong>
-                               <br />
-                               <span className="badge badge-secondary badge-sm">
-                                 <i className="fas fa-tag me-1"></i>
-                                 {producto.categoria}
-                               </span>
+                               >
+                                 <i className="fas fa-refresh me-2"></i>
+                                 Cargar todos los datos
+                               </button>
                              </div>
                            </td>
-                           <td>
-                             <span className="text-muted">
-                               <i className="fas fa-calendar-alt me-1"></i>
-                               {new Date(producto.fecha_registro || Date.now()).toLocaleDateString()}
-                             </span>
-                           </td>
-                           <td>
-                             <span className="fw-bold text-danger">
-                               <i className="fas fa-dollar-sign me-1"></i>
-                               {formatCurrency(producto.inversion_total)}
-                             </span>
-                           </td>
-                           <td>
-                             <span className={`fw-bold ${producto.ganancia_real >= 0 ? 'text-success' : 'text-danger'}`}>
-                               <i className={`fas ${producto.ganancia_real >= 0 ? 'fa-arrow-up' : 'fa-arrow-down'} me-1`}></i>
-                               {formatCurrency(producto.ganancia_real)}
-                             </span>
-                           </td>
-                           <td>
-                             <span className="fw-bold text-primary fs-6">
-                               <i className="fas fa-equals me-1"></i>
-                               {formatCurrency(parseFloat(producto.inversion_total || 0) + parseFloat(producto.ganancia_real || 0))}
-                             </span>
-                           </td>
                          </tr>
-                       ))}
+                       ) : (
+                         reportesEgresos.map((producto, index) => (
+                           <tr key={index} className="align-middle">
+                             <td className="text-center">
+                               {producto.imagen ? (
+                                 <img
+                                   src={`http://${window.location.hostname}:3001/uploads/${producto.imagen}`}
+                                   alt={producto.nombre}
+                                   className="rounded-circle"
+                                   style={{ width: '50px', height: '50px', objectFit: 'cover' }}
+                                   onError={(e) => {
+                                     e.target.style.display = 'none';
+                                   }}
+                                 />
+                               ) : (
+                                 <div className="rounded-circle bg-light d-flex align-items-center justify-content-center" 
+                                      style={{ width: '50px', height: '50px' }}>
+                                   <i className="fas fa-image text-muted"></i>
+                                 </div>
+                               )}
+                             </td>
+                             <td>
+                               <div>
+                                 <strong className="text-dark">{producto.nombre}</strong>
+                                 <br />
+                                 <span className="badge badge-secondary badge-sm">
+                                   <i className="fas fa-tag me-1"></i>
+                                   {producto.categoria || 'Sin categoría'}
+                                 </span>
+                               </div>
+                             </td>
+                             <td>
+                               <span className="text-muted">
+                                 <i className="fas fa-calendar-alt me-1"></i>
+                                 {new Date(producto.fecha_registro || Date.now()).toLocaleDateString()}
+                               </span>
+                             </td>
+                             <td>
+                               <span className="fw-bold text-danger">
+                                 <i className="fas fa-dollar-sign me-1"></i>
+                                 {formatCurrency(producto.inversion_total)}
+                               </span>
+                             </td>
+                             <td>
+                               <span className={`fw-bold ${producto.ganancia_real >= 0 ? 'text-success' : 'text-danger'}`}>
+                                 <i className={`fas ${producto.ganancia_real >= 0 ? 'fa-arrow-up' : 'fa-arrow-down'} me-1`}></i>
+                                 {formatCurrency(producto.ganancia_real)}
+                               </span>
+                             </td>
+                             <td>
+                               <span className="fw-bold text-primary fs-6">
+                                 <i className="fas fa-equals me-1"></i>
+                                 {formatCurrency(parseFloat(producto.inversion_total || 0) + parseFloat(producto.ganancia_real || 0))}
+                               </span>
+                             </td>
+                           </tr>
+                         ))
+                       )}
                      </tbody>
                      {reportesEgresos.length > 0 && (
                        <tfoot className="table-dark">
@@ -1284,95 +1383,124 @@ const MovimientosGastos = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {reportesIngresos.map((venta, index) => (
-                        <tr key={index} className="align-middle">
-                          <td>
-                            <span className="text-muted">
-                              <i className="fas fa-calendar-alt me-1"></i>
-                              {new Date(venta.fecha).toLocaleDateString()}
-                            </span>
-                          </td>
-                          <td>
-                            <div className="productos-lista">
-                              {venta.productos.map((producto, prodIdx) => (
-                                <div key={prodIdx} className="producto-item mb-2">
-                                  <div className="d-flex align-items-center">
-                                    {/* Imagen del producto */}
-                                    <div className="me-3">
-                                      {producto.imagen ? (
-                                        <img 
-                                          src={`http://${window.location.hostname}:3001/uploads/${producto.imagen}`} 
-                                          alt={producto.producto_nombre} 
-                                          style={{ width: '40px', height: '40px', objectFit: 'cover' }} 
-                                          className="img-thumbnail"
-                                        />
-                                      ) : null}
-                                    </div>
-                                    
-                                    {/* Información del producto */}
-                                    <div className="flex-grow-1">
-                                      <div className="d-flex justify-content-between align-items-start">
-                                        <div>
-                                          <strong>{producto.producto_nombre || '-'}</strong>
-                                          <br />
-                                          <small>
-                                            <i className="fas fa-building me-1 text-info"></i>
-                                            {producto.almacen_nombre || '-'}
-                                          </small>
-                                        </div>
-                                        <span className="badge bg-secondary rounded-pill">
-                                          {producto.cantidad} unid.
-                                        </span>
-                                      </div>
-                                      <div className="d-flex justify-content-between mt-1">
-                                        <small>Precio: <span className="text-success">Bs {producto.precio_venta}</span></small>
-                                        <small>Subtotal: <span className="text-success">Bs {parseFloat(producto.subtotal).toFixed(2)}</span></small>
-                                      </div>
-                                    </div>
-                                  </div>
-                                  {prodIdx < venta.productos.length - 1 && <hr className="my-2" />}
-                                </div>
-                              ))}
-                            </div>
-                          </td>
-                          <td>
-                            <span className="badge badge-primary badge-lg">
-                              <i className="fas fa-times me-1"></i>
-                              {venta.productos.reduce((sum, p) => sum + parseInt(p.cantidad), 0)}
-                            </span>
-                          </td>
-                          <td>
-                            <span className="fw-bold text-success fs-5">
-                              <i className="fas fa-dollar-sign me-1"></i>
-                              {formatCurrency(venta.total)}
-                            </span>
-                          </td>
-                          <td>
-                            <span className={`badge badge-lg ${venta.forma_pago === 'efectivo' || venta.forma_pago === 'Efectivo' ? 'badge-primary' : 'badge-warning'}`}>
-                              <i className={`fas ${venta.forma_pago === 'efectivo' || venta.forma_pago === 'Efectivo' ? 'fa-money-bill-wave' : 'fa-qrcode'} me-1`}></i>
-                              {venta.forma_pago === 'efectivo' || venta.forma_pago === 'Efectivo' ? 'Efectivo' : 'QR'}
-                            </span>
-                          </td>
-                          <td>
-                            <div className="d-flex align-items-center">
-                              <div className="bg-light rounded-circle d-flex align-items-center justify-content-center me-2"
-                                   style={{ width: '35px', height: '35px' }}>
-                                <i className="fas fa-user text-muted"></i>
-                              </div>
-                              <span className="text-dark">{venta.estudiante_nombre || 'Cliente general'}</span>
-                            </div>
-                          </td>
-                          <td>
-                            <div className="d-flex align-items-center">
-                              <div className="bg-primary rounded-circle d-flex align-items-center justify-content-center me-2"
-                                   style={{ width: '35px', height: '35px' }}>
-                                <i className="fas fa-user-tie text-white"></i>
-                              </div>
-                              <span className="text-dark fw-bold">{venta.usuario_nombre}</span>
+                      {reportesIngresos.length === 0 ? (
+                        <tr>
+                          <td colSpan="7" className="text-center py-5">
+                            <div className="d-flex flex-column align-items-center">
+                              <i className="fas fa-shopping-cart fa-3x text-muted mb-3"></i>
+                              <h5 className="text-muted mb-2">No hay ventas registradas</h5>
+                              <p className="text-muted mb-3">
+                                No se encontraron ventas con los filtros aplicados o no hay ventas en el rango de fechas seleccionado.
+                              </p>
+                              <button 
+                                className="btn btn-primary btn-sm"
+                                onClick={() => {
+                                  limpiarFiltros();
+                                  fetchReportesIngresos();
+                                }}
+                              >
+                                <i className="fas fa-refresh me-2"></i>
+                                Cargar todas las ventas
+                              </button>
                             </div>
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        reportesIngresos.map((venta, index) => (
+                          <tr key={index} className="align-middle">
+                            <td>
+                              <span className="text-muted">
+                                <i className="fas fa-calendar-alt me-1"></i>
+                                {new Date(venta.fecha).toLocaleDateString()}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="productos-lista">
+                                {venta.productos.map((producto, prodIdx) => (
+                                  <div key={prodIdx} className="producto-item mb-2">
+                                    <div className="d-flex align-items-center">
+                                      {/* Imagen del producto */}
+                                      <div className="me-3">
+                                        {producto.imagen ? (
+                                          <img 
+                                            src={`http://${window.location.hostname}:3001/uploads/${producto.imagen}`} 
+                                            alt={producto.producto_nombre} 
+                                            style={{ width: '40px', height: '40px', objectFit: 'cover' }} 
+                                            className="img-thumbnail"
+                                          />
+                                        ) : (
+                                          <div className="bg-light rounded d-flex align-items-center justify-content-center" 
+                                               style={{ width: '40px', height: '40px' }}>
+                                            <i className="fas fa-image text-muted"></i>
+                                          </div>
+                                        )}
+                                      </div>
+                                      
+                                      {/* Información del producto */}
+                                      <div className="flex-grow-1">
+                                        <div className="d-flex justify-content-between align-items-start">
+                                          <div>
+                                            <strong>{producto.producto_nombre || '-'}</strong>
+                                            <br />
+                                            <small>
+                                              <i className="fas fa-building me-1 text-info"></i>
+                                              {producto.almacen_nombre || '-'}
+                                            </small>
+                                          </div>
+                                          <span className="badge bg-secondary rounded-pill">
+                                            {producto.cantidad} unid.
+                                          </span>
+                                        </div>
+                                        <div className="d-flex justify-content-between mt-1">
+                                          <small>Precio: <span className="text-success">Bs {producto.precio_venta}</span></small>
+                                          <small>Subtotal: <span className="text-success">Bs {parseFloat(producto.subtotal).toFixed(2)}</span></small>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    {prodIdx < venta.productos.length - 1 && <hr className="my-2" />}
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                            <td>
+                              <span className="badge badge-primary badge-lg">
+                                <i className="fas fa-times me-1"></i>
+                                {venta.productos.reduce((sum, p) => sum + parseInt(p.cantidad), 0)}
+                              </span>
+                            </td>
+                            <td>
+                              <span className="fw-bold text-success fs-5">
+                                <i className="fas fa-dollar-sign me-1"></i>
+                                {formatCurrency(venta.total)}
+                              </span>
+                            </td>
+                            <td>
+                              <span className={`badge badge-lg ${venta.forma_pago === 'efectivo' || venta.forma_pago === 'Efectivo' ? 'badge-primary' : 'badge-warning'}`}>
+                                <i className={`fas ${venta.forma_pago === 'efectivo' || venta.forma_pago === 'Efectivo' ? 'fa-money-bill-wave' : 'fa-qrcode'} me-1`}></i>
+                                {venta.forma_pago === 'efectivo' || venta.forma_pago === 'Efectivo' ? 'Efectivo' : 'QR'}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="d-flex align-items-center">
+                                <div className="bg-light rounded-circle d-flex align-items-center justify-content-center me-2"
+                                     style={{ width: '35px', height: '35px' }}>
+                                  <i className="fas fa-user text-muted"></i>
+                                </div>
+                                <span className="text-dark">{venta.estudiante_nombre || 'Cliente general'}</span>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="d-flex align-items-center">
+                                <div className="bg-primary rounded-circle d-flex align-items-center justify-content-center me-2"
+                                     style={{ width: '35px', height: '35px' }}>
+                                  <i className="fas fa-user-tie text-white"></i>
+                                </div>
+                                <span className="text-dark fw-bold">{venta.usuario_nombre}</span>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                     {reportesIngresos.length > 0 && (
                       <tfoot className="table-dark">

@@ -43,11 +43,13 @@ function Dashboard() {
     setLoading(true);
     try {
       const token = AuthService.getToken();
-      let url = `http://${window.location.hostname}:3001/api/ventas?usuario_id=${user.id}&fecha_inicio=${fechaSeleccionada}&fecha_fin=${fechaSeleccionada}`;
+      let url = `http://${window.location.hostname}:3001/api/ventas-dashboard?usuario_id=${user.id}&fecha_inicio=${fechaSeleccionada}&fecha_fin=${fechaSeleccionada}`;
       const res = await fetch(url, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await res.json();
+      console.log('Datos recibidos del backend:', data);
+      console.log('Ventas:', data.ventas);
       setVentas(data.ventas || []);
     } catch {
       setVentas([]);
@@ -55,25 +57,46 @@ function Dashboard() {
     setLoading(false);
   };
 
-  // Cálculos de métricas
-  const totalGanancia = ventas.reduce((acc, v) => acc + (Number(v.precio_venta) * Number(v.cantidad)), 0);
-  const totalProductosVendidos = ventas.reduce((acc, v) => acc + Number(v.cantidad), 0);
+  // Cálculos de métricas con validación para evitar NaN
+  const totalGanancia = ventas.reduce((acc, v) => {
+    const precio = parseFloat(v.precio_venta) || 0;
+    const cantidad = parseInt(v.cantidad) || 0;
+    return acc + (precio * cantidad);
+  }, 0);
+  
+  const totalProductosVendidos = ventas.reduce((acc, v) => {
+    const cantidad = parseInt(v.cantidad) || 0;
+    return acc + cantidad;
+  }, 0);
+  
   const totalTransacciones = ventas.length;
   
   // Producto más vendido
   const productosVendidos = {};
   ventas.forEach(v => {
     const nombre = v.producto_nombre || 'Sin nombre';
-    productosVendidos[nombre] = (productosVendidos[nombre] || 0) + Number(v.cantidad);
+    const cantidad = parseInt(v.cantidad) || 0;
+    if (nombre !== 'Sin nombre' && cantidad > 0) {
+      productosVendidos[nombre] = (productosVendidos[nombre] || 0) + cantidad;
+    }
   });
+  
   const productoMasVendido = Object.keys(productosVendidos).length > 0 
     ? Object.keys(productosVendidos).reduce((a, b) => productosVendidos[a] > productosVendidos[b] ? a : b)
-    : 'N/A';
+    : 'Sin ventas';
+
+  // Debug logs
+  console.log('Productos vendidos:', productosVendidos);
+  console.log('Total ganancia:', totalGanancia);
+  console.log('Total productos vendidos:', totalProductosVendidos);
+  console.log('Producto más vendido:', productoMasVendido);
 
   // Ventas por forma de pago
   const ventasPorFormaPago = ventas.reduce((acc, v) => {
     const forma = v.forma_pago || 'Sin especificar';
-    acc[forma] = (acc[forma] || 0) + (Number(v.precio_venta) * Number(v.cantidad));
+    const precio = parseFloat(v.precio_venta) || 0;
+    const cantidad = parseInt(v.cantidad) || 0;
+    acc[forma] = (acc[forma] || 0) + (precio * cantidad);
     return acc;
   }, {});
 
@@ -286,7 +309,7 @@ function Dashboard() {
                         <td>
                           <span className="fw-bold text-success fs-5">
                             <i className="fas fa-dollar-sign me-1"></i>
-                            Bs {parseFloat(v.precio_venta).toFixed(2)}
+                            Bs {(parseFloat(v.precio_venta) || 0).toFixed(2)}
                           </span>
                         </td>
                         <td>
@@ -345,7 +368,7 @@ function Dashboard() {
                             Cantidad Total
                           </span>
                           <span className="fs-5 fw-bold text-white">
-                            {ventas.reduce((sum, v) => sum + parseInt(v.cantidad), 0)}
+                            {ventas.reduce((sum, v) => sum + (parseInt(v.cantidad) || 0), 0)}
                           </span>
                         </div>
                       </th>
@@ -356,7 +379,11 @@ function Dashboard() {
                             Total Ventas
                           </span>
                           <span className="fs-4 fw-bold text-warning">
-                            Bs {ventas.reduce((sum, v) => sum + (parseFloat(v.precio_venta) * parseInt(v.cantidad)), 0).toFixed(2)}
+                            Bs {ventas.reduce((sum, v) => {
+                              const precio = parseFloat(v.precio_venta) || 0;
+                              const cantidad = parseInt(v.cantidad) || 0;
+                              return sum + (precio * cantidad);
+                            }, 0).toFixed(2)}
                           </span>
                         </div>
                       </th>

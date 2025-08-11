@@ -81,15 +81,20 @@ function Tienda() {
 
 
   const agregarAlCarritoDirecto = (producto) => {
+    console.log('Agregando producto al carrito:', producto.nombre);
+    console.log('Carrito actual:', carrito);
+    
     const productoExistente = carrito.find(item => item.id === producto.id);
     
     if (productoExistente) {
       if (productoExistente.cantidad < producto.stock) {
-        setCarrito(carrito.map(item => 
+        const carritoActualizado = carrito.map(item => 
           item.id === producto.id 
             ? { ...item, cantidad: item.cantidad + 1 }
             : item
-        ));
+        );
+        setCarrito(carritoActualizado);
+        console.log('Producto existente actualizado, nuevo carrito:', carritoActualizado);
       } else {
         setError(`No hay más stock disponible para ${producto.nombre}`);
         setTimeout(() => setError(''), 2000);
@@ -104,9 +109,14 @@ function Tienda() {
         almacen_id: producto.almacen_id,
         imagen: producto.imagen
       };
-      setCarrito([...carrito, nuevoItem]);
+      const carritoActualizado = [...carrito, nuevoItem];
+      setCarrito(carritoActualizado);
+      console.log('Nuevo producto agregado, carrito actualizado:', carritoActualizado);
+      
+      // Si era el primer producto agregado, mostrar el carrito
       if (carrito.length === 0) {
         setCarritoVisible(true);
+        console.log('Primer producto agregado, mostrando carrito');
       }
     }
   };
@@ -155,15 +165,23 @@ function Tienda() {
   };
 
   const procesarVentaCarrito = async () => {
+    console.log('Procesando venta del carrito');
+    console.log('Carrito actual:', carrito);
+    console.log('Longitud del carrito:', carrito.length);
+    
     if (carrito.length === 0) {
+      console.log('Error: El carrito está vacío');
       setError('El carrito está vacío');
       return;
     }
 
     if (!carritoFormaPago) {
+      console.log('Error: No se ha seleccionado forma de pago');
       setError('Debe seleccionar la forma de pago');
       return;
     }
+    
+    console.log('Forma de pago seleccionada:', carritoFormaPago);
 
     setProcesandoVenta(true);
     setMensaje('');

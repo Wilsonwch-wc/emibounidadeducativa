@@ -1,0 +1,663 @@
+const jwt = require('jsonwebtoken');
+
+// Clave secreta para JWT
+const JWT_SECRET = process.env.JWT_SECRET || 'tu_clave_secreta_super_segura_2024';
+
+// Función para configurar las rutas de gestión de usuarios
+function configurarRutasUsuarios(app, pool, authMiddleware) {
+
+  // ===== ENDPOINTS PARA GESTIÓN DE USUARIOS =====
+
+  // Listar todos los usuarios
+  app.get('/api/usuarios', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT u.id, u.usuario, u.nombre_completo AS nombre, r.nombre AS rol, u.rol_id
+        FROM usuarios u
+        LEFT JOIN roles r ON u.rol_id = r.id
+        ORDER BY u.nombre_completo
+      `);
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener usuarios', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Crear usuario
+  app.post('/api/usuarios', authMiddleware, async (req, res) => {
+    try {
+      const { usuario, password, nombre, rol_id } = req.body;
+      
+      // Validar datos requeridos
+      if (!usuario || !password || !nombre || !rol_id) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Todos los campos son requeridos: usuario, password, nombre, rol_id' 
+        });
+      }
+
+      // Verificar si el usuario ya existe
+      const [existingUser] = await pool.query(
+        'SELECT id FROM usuarios WHERE usuario = ?', 
+        [usuario]
+      );
+
+      if (existingUser.length > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El nombre de usuario ya existe' 
+        });
+      }
+
+      // Crear el usuario
+      const [result] = await pool.query(
+        'INSERT INTO usuarios (usuario, password, nombre_completo, rol_id) VALUES (?, ?, ?, ?)',
+        [usuario, password, nombre, rol_id]
+      );
+
+      res.json({ 
+        ok: true, 
+        id: result.insertId,
+        message: 'Usuario creado exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al crear usuario', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Actualizar usuario
+  app.put('/api/usuarios/:id', authMiddleware, async (req, res) => {
+    try {
+      const { usuario, password, nombre, rol_id } = req.body;
+      
+      // Verificar si el usuario existe
+      const [existingUser] = await pool.query(
+        'SELECT id FROM usuarios WHERE id = ?', 
+        [req.params.id]
+      );
+
+      if (existingUser.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Usuario no encontrado' 
+        });
+      }
+
+      // Verificar si el nombre de usuario ya existe (excluyendo el usuario actual)
+      const [duplicateUser] = await pool.query(
+        'SELECT id FROM usuarios WHERE usuario = ? AND id != ?', 
+        [usuario, req.params.id]
+      );
+
+      if (duplicateUser.length > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El nombre de usuario ya existe' 
+        });
+      }
+
+      await pool.query(
+        'UPDATE usuarios SET usuario=?, password=?, nombre_completo=?, rol_id=? WHERE id=?',
+        [usuario, password, nombre, rol_id, req.params.id]
+      );
+      
+      res.json({ 
+        ok: true,
+        message: 'Usuario actualizado exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al actualizar usuario', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Eliminar usuario
+  app.delete('/api/usuarios/:id', authMiddleware, async (req, res) => {
+    try {
+      // Verificar si el usuario existe
+      const [existingUser] = await pool.query(
+        'SELECT id FROM usuarios WHERE id = ?', 
+        [req.params.id]
+      );
+
+      if (existingUser.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Usuario no encontrado' 
+        });
+      }
+
+      // No permitir eliminar el propio usuario
+      if (req.user.id == req.params.id) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'No puedes eliminar tu propio usuario' 
+        });
+      }
+
+      await pool.query('DELETE FROM usuarios WHERE id = ?', [req.params.id]);
+      
+      res.json({ 
+        ok: true,
+        message: 'Usuario eliminado exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al eliminar usuario', 
+        error: error.message 
+      });
+    }
+  });
+
+  // ===== ENDPOINTS PARA AUTENTICACIÓN =====
+
+  // Login
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const { usuario, password } = req.body;
+
+      if (!usuario || !password) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Usuario y contraseña son requeridos' 
+        });
+      }
+
+      const [rows] = await pool.query(`
+        SELECT u.id, u.usuario, u.nombre_completo AS nombre, u.rol_id, r.nombre AS rol
+        FROM usuarios u
+        LEFT JOIN roles r ON u.rol_id = r.id
+        WHERE u.usuario = ? AND u.password = ?
+      `, [usuario, password]);
+
+      if (rows.length === 0) {
+        return res.status(401).json({ 
+          ok: false, 
+          message: 'Credenciales incorrectas' 
+        });
+      }
+
+      const user = rows[0];
+
+      // Verificar que el usuario sea administrador, director o tienda (rol_id = 1, 2, 3)
+      if (user.rol_id !== 1 && user.rol_id !== 2 && user.rol_id !== 3) {
+        return res.status(403).json({ 
+          ok: false, 
+          message: 'No tienes permisos para acceder al sistema' 
+        });
+      }
+
+      // Generar token JWT
+      const token = jwt.sign(
+        { 
+          id: user.id, 
+          usuario: user.usuario, 
+          nombre: user.nombre, 
+          rol: user.rol,
+          rol_id: user.rol_id 
+        },
+        JWT_SECRET,
+        { expiresIn: '24h' }
+      );
+
+      res.json({
+        ok: true,
+        token,
+        user: {
+          id: user.id,
+          usuario: user.usuario,
+          nombre: user.nombre,
+          rol: user.rol,
+          rol_id: user.rol_id
+        }
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error en el servidor', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Verificar token
+  app.get('/api/auth/verify', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({
+          ok: false,
+          message: 'Token de acceso requerido'
+        });
+      }
+
+      const token = authHeader.substring(7);
+
+      try {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        
+        // Verificar que el usuario aún existe en la base de datos
+        const [rows] = await pool.query(`
+          SELECT u.id, u.usuario, u.nombre_completo AS nombre, u.rol_id, r.nombre AS rol
+          FROM usuarios u
+          LEFT JOIN roles r ON u.rol_id = r.id
+          WHERE u.id = ?
+        `, [decoded.id]);
+
+        if (rows.length === 0) {
+          return res.status(401).json({
+            ok: false,
+            message: 'Usuario no encontrado'
+          });
+        }
+
+        const user = rows[0];
+
+        res.json({
+          ok: true,
+          user: {
+            id: user.id,
+            usuario: user.usuario,
+            nombre: user.nombre,
+            rol: user.rol,
+            rol_id: user.rol_id
+          }
+        });
+      } catch (jwtError) {
+        return res.status(401).json({
+          ok: false,
+          message: 'Token inválido'
+        });
+      }
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        message: 'Error en el servidor',
+        error: error.message
+      });
+    }
+  });
+
+  // Cambiar contraseña
+  app.put('/api/auth/cambiar-password', authMiddleware, async (req, res) => {
+    try {
+      const { password_actual, password_nueva } = req.body;
+
+      if (!password_actual || !password_nueva) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Contraseña actual y nueva son requeridas' 
+        });
+      }
+
+      // Verificar contraseña actual
+      const [rows] = await pool.query(
+        'SELECT id FROM usuarios WHERE id = ? AND password = ?',
+        [req.user.id, password_actual]
+      );
+
+      if (rows.length === 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Contraseña actual incorrecta' 
+        });
+      }
+
+      // Actualizar contraseña
+      await pool.query(
+        'UPDATE usuarios SET password = ? WHERE id = ?',
+        [password_nueva, req.user.id]
+      );
+
+      res.json({ 
+        ok: true,
+        message: 'Contraseña actualizada exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al cambiar contraseña', 
+        error: error.message 
+      });
+    }
+  });
+
+  // ===== ENDPOINTS PARA GESTIÓN DE ROLES =====
+
+  // Listar todos los roles
+  app.get('/api/roles', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query('SELECT * FROM roles ORDER BY nombre');
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener roles', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Crear rol
+  app.post('/api/roles', authMiddleware, async (req, res) => {
+    try {
+      const { nombre, descripcion } = req.body;
+      
+      if (!nombre) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El nombre del rol es requerido' 
+        });
+      }
+
+      // Verificar si el rol ya existe
+      const [existingRole] = await pool.query(
+        'SELECT id FROM roles WHERE nombre = ?', 
+        [nombre]
+      );
+
+      if (existingRole.length > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El rol ya existe' 
+        });
+      }
+
+      const [result] = await pool.query(
+        'INSERT INTO roles (nombre, descripcion) VALUES (?, ?)',
+        [nombre, descripcion]
+      );
+
+      res.json({ 
+        ok: true, 
+        id: result.insertId,
+        message: 'Rol creado exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al crear rol', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Actualizar rol
+  app.put('/api/roles/:id', authMiddleware, async (req, res) => {
+    try {
+      const { nombre, descripcion } = req.body;
+      
+      if (!nombre) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El nombre del rol es requerido' 
+        });
+      }
+
+      // Verificar si el rol existe
+      const [existingRole] = await pool.query(
+        'SELECT id FROM roles WHERE id = ?', 
+        [req.params.id]
+      );
+
+      if (existingRole.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Rol no encontrado' 
+        });
+      }
+
+      // Verificar si el nombre ya existe (excluyendo el rol actual)
+      const [duplicateRole] = await pool.query(
+        'SELECT id FROM roles WHERE nombre = ? AND id != ?', 
+        [nombre, req.params.id]
+      );
+
+      if (duplicateRole.length > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El nombre del rol ya existe' 
+        });
+      }
+
+      await pool.query(
+        'UPDATE roles SET nombre = ?, descripcion = ? WHERE id = ?',
+        [nombre, descripcion, req.params.id]
+      );
+
+      res.json({ 
+        ok: true,
+        message: 'Rol actualizado exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al actualizar rol', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Eliminar rol
+  app.delete('/api/roles/:id', authMiddleware, async (req, res) => {
+    try {
+      // Verificar si el rol existe
+      const [existingRole] = await pool.query(
+        'SELECT id FROM roles WHERE id = ?', 
+        [req.params.id]
+      );
+
+      if (existingRole.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Rol no encontrado' 
+        });
+      }
+
+      // Verificar si hay usuarios con este rol
+      const [usersWithRole] = await pool.query(
+        'SELECT COUNT(*) as count FROM usuarios WHERE rol_id = ?', 
+        [req.params.id]
+      );
+
+      if (usersWithRole[0].count > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'No se puede eliminar el rol porque hay usuarios asignados a él' 
+        });
+      }
+
+      await pool.query('DELETE FROM roles WHERE id = ?', [req.params.id]);
+      
+      res.json({ 
+        ok: true,
+        message: 'Rol eliminado exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al eliminar rol', 
+        error: error.message 
+      });
+    }
+  });
+
+  // ===== ENDPOINTS PARA DASHBOARD =====
+
+  // Obtener cantidad de estudiantes inscritos
+  app.get('/api/dashboard/estudiantes-count', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT COUNT(DISTINCT e.id) as count
+        FROM estudiantes e
+        INNER JOIN inscripciones i ON e.id = i.estudiante_id
+        WHERE i.estado = 'activo'
+      `);
+      
+      res.json({
+        ok: true,
+        count: rows[0].count
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener cantidad de estudiantes', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Obtener cantidad de compromisos registrados
+  app.get('/api/dashboard/compromisos-count', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT COUNT(*) as count
+        FROM compromiso_economico
+        WHERE estado = 'activo'
+      `);
+      
+      res.json({
+        ok: true,
+        count: rows[0].count
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener cantidad de compromisos', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Obtener cantidad de usuarios
+  app.get('/api/dashboard/usuarios-count', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT COUNT(*) as count
+        FROM usuarios
+      `);
+      
+      res.json({
+        ok: true,
+        count: rows[0].count
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener cantidad de usuarios', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Obtener pagos pendientes para el dashboard
+  app.get('/api/dashboard/pagos-pendientes', authMiddleware, async (req, res) => {
+    try {
+      const { 
+        anio = 2025, 
+        mes = new Date().getMonth() + 1, // Mes actual por defecto
+        todos_los_meses = false // Parámetro para mostrar todos los meses
+      } = req.query;
+      
+      // Construir la consulta base
+      let whereConditions = [
+        'pm.anio = ?',
+        'pm.estado IN (\'pendiente\', \'parcial\', \'vencido\')',
+        '(pm.monto_esperado - COALESCE(pm.monto_pagado, 0)) > 0'
+      ];
+      
+      let queryParams = [anio];
+      
+      // Si no se solicita todos los meses, filtrar por el mes específico
+      if (todos_los_meses !== 'true' && mes) {
+        whereConditions.push('pm.mes = ?');
+        queryParams.push(mes);
+      }
+      
+      const [rows] = await pool.query(`
+        SELECT 
+          pm.id as pago_id,
+          pm.mes,
+          pm.anio,
+          pm.monto_esperado,
+          pm.monto_pagado,
+          pm.fecha_vencimiento,
+          pm.estado,
+          (pm.monto_esperado - COALESCE(pm.monto_pagado, 0)) as saldo_pendiente,
+          e.nombre,
+          e.apellido_paterno,
+          e.apellido_materno,
+          e.ci_estudiante,
+          c.nombre as curso_nombre,
+          n.nombre as nivel_nombre,
+          b.descripcion as bloque_nombre,
+          CASE pm.mes
+            WHEN 1 THEN 'Enero'
+            WHEN 2 THEN 'Febrero'
+            WHEN 3 THEN 'Marzo'
+            WHEN 4 THEN 'Abril'
+            WHEN 5 THEN 'Mayo'
+            WHEN 6 THEN 'Junio'
+            WHEN 7 THEN 'Julio'
+            WHEN 8 THEN 'Agosto'
+            WHEN 9 THEN 'Septiembre'
+            WHEN 10 THEN 'Octubre'
+            WHEN 11 THEN 'Noviembre'
+            WHEN 12 THEN 'Diciembre'
+          END as nombre_mes
+        FROM pagos_mensuales pm
+        INNER JOIN compromiso_economico ce ON pm.id_compromiso = ce.id
+        INNER JOIN estudiantes e ON ce.id_estudiante = e.id
+        LEFT JOIN inscripciones i ON ce.inscripcion_id = i.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        WHERE ${whereConditions.join(' AND ')}
+        ORDER BY 
+          CASE pm.estado 
+            WHEN 'vencido' THEN 1 
+            WHEN 'pendiente' THEN 2 
+            WHEN 'parcial' THEN 3 
+            ELSE 4 
+          END,
+          pm.fecha_vencimiento ASC, 
+          pm.mes ASC, 
+          e.apellido_paterno, 
+          e.nombre
+      `, queryParams);
+      
+      res.json({
+        ok: true,
+        pagos: rows,
+        filtros: {
+          anio: parseInt(anio),
+          mes: todos_los_meses === 'true' ? null : parseInt(mes),
+          todos_los_meses: todos_los_meses === 'true'
+        }
+      });
+    } catch (error) {
+      console.error('Error al obtener pagos pendientes:', error);
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener pagos pendientes', 
+        error: error.message 
+      });
+    }
+  });
+
+}
+
+module.exports = { configurarRutasUsuarios };

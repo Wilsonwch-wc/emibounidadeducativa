@@ -39,22 +39,37 @@ const Productos = () => {
   const fetchProductos = async () => {
     try {
       setLoading(true);
+      setError('');
+      console.log('🔍 Iniciando carga de productos...');
+      
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://${window.location.hostname}:3001/api/productos`, {
+      console.log('🔑 Token encontrado:', token ? 'Sí' : 'No');
+      
+      const url = `http://${window.location.hostname}:3001/api/productos`;
+      console.log('🌐 URL de la petición:', url);
+      
+      const response = await fetch(url, {
         headers: {
-          'Authorization': `Bearer ${token}`
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
         }
       });
       
+      console.log('📡 Respuesta del servidor:', response.status, response.statusText);
+      
       if (response.ok) {
         const data = await response.json();
+        console.log('✅ Productos recibidos:', data.length || 0);
+        console.log('📦 Datos:', data);
         setProductos(data);
       } else {
-        setError('Error al cargar productos');
+        const errorText = await response.text();
+        console.error('❌ Error del servidor:', response.status, errorText);
+        setError(`Error al cargar productos: ${response.status} - ${response.statusText}`);
       }
     } catch (error) {
-      console.error('Error:', error);
-      setError('Error de conexión');
+      console.error('❌ Error de conexión:', error);
+      setError(`Error de conexión: ${error.message}`);
     } finally {
       setLoading(false);
     }
