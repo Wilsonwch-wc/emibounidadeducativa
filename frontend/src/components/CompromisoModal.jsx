@@ -29,7 +29,6 @@ function CompromisoModal({ isOpen, onClose, form, becas, inscripcion }) {
     const cuotaMensualBase = costoTotal / 10;
     const beca = getBecaEstudiante(form.id_beca);
     const descuentoPorc = beca ? Number(beca.descuento) : 0;
-    const materialDidactico = 400;
 
     // Usar los meses con beca de la inscripción
     const mesesConBeca = mesesBecaInscripcion;
@@ -39,7 +38,7 @@ function CompromisoModal({ isOpen, onClose, form, becas, inscripcion }) {
     const totalMesesSinBeca = mesesSinBeca * cuotaMensualBase;
     const totalMesesConBeca = mesesConBeca.length * cuotaConDescuento;
     const totalConDescuento = totalMesesSinBeca + totalMesesConBeca;
-    const totalGeneral = totalConDescuento + materialDidactico;
+    const totalGeneral = totalConDescuento;
     const descuentoTotal = (mesesConBeca.length * cuotaMensualBase * descuentoPorc / 100);
 
     return {
@@ -52,7 +51,6 @@ function CompromisoModal({ isOpen, onClose, form, becas, inscripcion }) {
       totalMesesSinBeca,
       totalMesesConBeca,
       totalConDescuento,
-      materialDidactico,
       totalGeneral,
       descuentoTotal
     };
@@ -77,7 +75,6 @@ function CompromisoModal({ isOpen, onClose, form, becas, inscripcion }) {
       id_beca: form.id_beca || null,
       meses_beca: mesesBecaInscripcion.join(','),
       total_cuotas: resumen.totalConDescuento,
-      total_material: resumen.materialDidactico,
       total_general: resumen.totalGeneral,
       cuotas: 10,
       descuento_aplicado: resumen.descuentoPorc / 100, // Convertir a decimal
@@ -348,17 +345,9 @@ function CompromisoModal({ isOpen, onClose, form, becas, inscripcion }) {
                           <th>Total sin descuento (nivel {inscripcion?.nivel_nombre})</th>
                           <td>Bs {resumen.costoTotal.toFixed(2)}</td>
                         </tr>
-                        <tr>
-                          <th>Total con descuento aplicado</th>
-                          <td>Bs {resumen.totalConDescuento.toFixed(2)}</td>
-                        </tr>
-                        <tr>
-                          <th>Material didáctico</th>
-                          <td>Bs {resumen.materialDidactico.toFixed(2)}</td>
-                        </tr>
                         <tr className="table-success">
                           <th><strong>Total general</strong></th>
-                          <td><strong>Bs {resumen.totalGeneral.toFixed(2)}</strong></td>
+                          <td><strong>Bs {resumen.totalConDescuento.toFixed(2)}</strong></td>
                         </tr>
                       </tbody>
                     </table>

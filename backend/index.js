@@ -1,15 +1,15 @@
 const express = require('express');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
-const pool = require('./config');
-const whatsappRoutes = require('./whatsappRoutes');
-const uploadRoutes = require('./uploadRoutes');
-const comprobantesRoutes = require('./comprobantesRoutes');
-const bancarioRoutes = require('./bancarioRoutes');
-const { configurarRutasProductos } = require('./GestionProductos');
-const { configurarRutasUsuarios } = require('./Usuarios');
-const { configurarRutasEstudiantes } = require('./Estudiantes');
-const { configurarRutasGestionAcademica } = require('./GestionAcademico');
+const pool = require('./microservices/common/config');
+const whatsappRoutes = require('./microservices/whatsapp/whatsappRoutes');
+const uploadRoutes = require('./microservices/productos/uploadRoutes');
+const comprobantesRoutes = require('./microservices/inscripciones/comprobantesRoutes');
+
+const { configurarRutasProductos } = require('./microservices/productos/GestionProductos');
+const { configurarRutasUsuarios } = require('./microservices/academia/Usuarios');
+const { configurarRutasEstudiantes } = require('./microservices/inscripciones/Estudiantes');
+const { configurarRutasGestionAcademica } = require('./microservices/academia/GestionAcademico');
 
 const multer = require('multer');
 const path = require('path');
@@ -22,7 +22,7 @@ const { authMiddleware } = require('./middleware/auth');
 // Configuración de multer para subir imágenes
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
-    const dir = path.join(__dirname, 'uploads');
+    const dir = path.join(__dirname, 'microservices/productos/uploads');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir);
     cb(null, dir);
   },
@@ -36,7 +36,7 @@ const storage = multer.diskStorage({
 const upload = multer({ storage });
 
 // Servir archivos estáticos desde la carpeta uploads
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/uploads', express.static(path.join(__dirname, 'microservices/productos/uploads')));
 
 // Rutas de WhatsApp
 app.use('/api/whatsapp', whatsappRoutes);
@@ -47,8 +47,7 @@ app.use('/api/upload', uploadRoutes);
 // Rutas de comprobantes
 app.use('/api/comprobantes', comprobantesRoutes);
 
-// Rutas del sistema bancario
-app.use('/api/bancario', bancarioRoutes);
+
 
 // Configurar rutas de gestión de productos
 configurarRutasProductos(app, pool, authMiddleware);
@@ -61,6 +60,17 @@ configurarRutasEstudiantes(app, pool, authMiddleware);
 
 // Configurar rutas de gestión académica
 configurarRutasGestionAcademica(app, pool, authMiddleware);
+
+// Endpoint para obtener becas
+app.get('/api/becas', authMiddleware, async (req, res) => {
+  try {
+    const [becas] = await pool.execute('SELECT * FROM becas ORDER BY descripcion');
+    res.json(becas);
+  } catch (error) {
+    console.error('Error al obtener becas:', error);
+    res.status(500).json({ message: 'Error interno del servidor' });
+  }
+});
 
 // Clave secreta para JWT
 const JWT_SECRET = process.env.JWT_SECRET || 'tu_clave_secreta_super_segura_2024';

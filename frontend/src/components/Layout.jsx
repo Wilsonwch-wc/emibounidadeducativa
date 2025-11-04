@@ -20,13 +20,9 @@ function Layout() {
   };
 
   const hasAccess = (allowedRoles) => {
-    console.log('=== DEBUG ACCESO ===');
-    console.log('Roles permitidos:', allowedRoles);
-    console.log('Rol del usuario:', userInfo?.rol);
-    const hasPermission = allowedRoles.includes(userInfo?.rol);
-    console.log('Tiene permiso:', hasPermission);
-    console.log('==================');
-    return hasPermission;
+    const userRole = (userInfo?.rol || '').toString().toLowerCase();
+    const allowed = (allowedRoles || []).map(r => r.toString().toLowerCase());
+    return allowed.includes(userRole);
   };
 
   return (
@@ -34,13 +30,8 @@ function Layout() {
       <div className={`sidebar ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`} data-background-color="dark">
         <div className="sidebar-logo">
           <div className="logo-header" data-background-color="dark">
-            <Link to="/" className="logo">
-              <img
-                src="/assets/img/kaiadmin/logo_light.svg"
-                alt="navbar brand"
-                className="navbar-brand"
-                height="20"
-              />
+            <Link to="/" className="logo d-flex align-items-center text-decoration-none">
+              <span className="navbar-brand mb-0 fw-bold text-white" style={{fontSize: '18px'}}>System</span>
             </Link>
             <div className="nav-toggle">
               <button className="btn btn-toggle toggle-sidebar" onClick={toggleSidebar}>
@@ -65,6 +56,15 @@ function Layout() {
                   <p>Dashboard</p>
                 </Link>
               </li>
+
+              {hasAccess(['Tienda']) && (
+                <li className="nav-item">
+                  <Link to="/tienda" className="nav-link">
+                    <i className="fas fa-store"></i>
+                    <p>Tienda</p>
+                  </Link>
+                </li>
+              )}
 
               {hasAccess(['administrador', 'director']) && (
                 <li className="nav-item">
@@ -92,7 +92,7 @@ function Layout() {
                       </li>
                     )}
                     
-                    {hasAccess(['administrador', 'tienda']) && (
+                    {hasAccess(['administrador', 'Tienda']) && (
                       <li>
                         <Link to="/productos">
                           <span className="sub-item">Productos</span>
@@ -125,7 +125,7 @@ function Layout() {
                       </li>
                     )}
                     
-                    {hasAccess(['administrador', 'tienda']) && (
+                    {hasAccess(['administrador', 'Tienda']) && (
                       <li>
                         <Link to="/inventario-almacen">
                           <span className="sub-item">Inventario de Almacén</span>
@@ -153,11 +153,18 @@ function Layout() {
               <li className="nav-item">
                 <a data-bs-toggle="collapse" href="#academico" className="collapsed" aria-expanded="false">
                   <i className="fas fa-graduation-cap"></i>
-                  <p>Gestión Académica</p>
+                  <p>Administración Académica</p>
                   <span className="caret"></span>
                 </a>
                 <div className="collapse" id="academico">
                   <ul className="nav nav-collapse">
+                    {hasAccess(['administrador', 'director']) && (
+                      <li>
+                        <Link to="/servicios">
+                          <span className="sub-item">Servicios</span>
+                        </Link>
+                      </li>
+                    )}
                     <li>
                       <Link to="/ingresos-academicos">
                         <span className="sub-item">Ingresos Académicos</span>
@@ -167,28 +174,27 @@ function Layout() {
                 </div>
               </li>
 
-              {/* SISTEMA BANCARIO - TEMPORALMENTE VISIBLE PARA TODOS */}
+              {/* Gestión Inscripciones */}
               <li className="nav-item">
-                <a data-bs-toggle="collapse" href="#bancario" className="collapsed" aria-expanded="false">
-                  <i className="fas fa-university"></i>
-                  <p>Sistema Bancario</p>
+                <a data-bs-toggle="collapse" href="#inscripciones" className="collapsed" aria-expanded="false">
+                  <i className="fas fa-clipboard-list"></i>
+                  <p>Gestión Inscripciones</p>
                   <span className="caret"></span>
                 </a>
-                <div className="collapse" id="bancario">
+                <div className="collapse" id="inscripciones">
                   <ul className="nav nav-collapse">
-                    <li>
-                      <Link to="/sistema-bancario">
-                        <span className="sub-item">Dashboard Bancario</span>
-                      </Link>
-                    </li>
-                    <li>
-                      <Link to="/reportes-bancarios">
-                        <span className="sub-item">Reportes Bancarios</span>
-                      </Link>
-                    </li>
+                    {hasAccess(['administrador', 'director']) && (
+                      <li>
+                        <Link to="/adquisicion-servicios">
+                          <span className="sub-item">Adquisición de Servicios</span>
+                        </Link>
+                      </li>
+                    )}
                   </ul>
                 </div>
               </li>
+
+
 
               <li className="nav-item">
                 <Link to="/reportes" className="nav-link">
@@ -205,13 +211,8 @@ function Layout() {
         <div className="main-header">
           <div className="main-header-logo">
             <div className="logo-header" data-background-color="dark">
-              <Link to="/" className="logo">
-                <img
-                  src="/assets/img/kaiadmin/logo_light.svg"
-                  alt="navbar brand"
-                  className="navbar-brand"
-                  height="20"
-                />
+              <Link to="/" className="logo d-flex align-items-center text-decoration-none">
+                <span className="navbar-brand mb-0 fw-bold text-white" style={{fontSize: '18px'}}>System</span>
               </Link>
               <div className="nav-toggle">
                 <button className="btn btn-toggle toggle-sidebar" onClick={toggleSidebar}>

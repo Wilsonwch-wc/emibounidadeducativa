@@ -99,6 +99,10 @@ function ProductoModal({ isOpen, onClose, onSave, almacenes, producto }) {
       Object.entries(form).forEach(([k, v]) => {
         if (v !== null && v !== undefined && v !== '') formData.append(k, v);
       });
+      // Enviar también el tipo y los días de alerta para que el backend
+      // pueda determinar si corresponde fecha de vencimiento y configurar alertas
+      formData.append('tipo_producto', tipoProducto);
+      formData.append('dias_alerta_vencimiento', diasAlerta);
       
       // Si estamos creando un nuevo producto, asignar stock_inicial = stock
       if (!producto) {

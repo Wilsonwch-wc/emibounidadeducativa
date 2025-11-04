@@ -65,7 +65,7 @@ function Dashboard() {
   const getQuickActions = () => {
     const actions = [];
     
-    if (userInfo?.rol === 'administrador') {
+    if (userInfo?.rol === 'Administrador') {
       actions.push(
         { title: 'Registrar Compra', icon: 'fas fa-shopping-cart', link: '/compras-administradora', color: 'primary' },
         { title: 'Ganancias y Pérdidas', icon: 'fas fa-chart-line', link: '/resumen-ganancias-perdidas', color: 'success' },
@@ -73,7 +73,7 @@ function Dashboard() {
       );
     }
     
-    if (userInfo?.rol === 'tienda') {
+    if (userInfo?.rol === 'Tienda') {
       actions.push(
         { title: 'Mi Inventario', icon: 'fas fa-boxes', link: '/inventario-almacen', color: 'primary' },
         { title: 'Registrar Venta', icon: 'fas fa-cash-register', link: '/inventario-almacen', color: 'success' }

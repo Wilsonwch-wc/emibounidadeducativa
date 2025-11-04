@@ -1,0 +1,6 @@
+2025/10/30-09:52:26.463 4dc0 Reusing MANIFEST C:\Users\wilson\Desktop\UnidadEducativa\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/MANIFEST-000001
+2025/10/30-09:52:26.658 4dc0 Recovering log #141
+2025/10/30-09:52:26.662 4dc0 Reusing old log C:\Users\wilson\Desktop\UnidadEducativa\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/000141.log 
+2025/10/30-10:32:47.170 40e4 Level-0 table #144: started
+2025/10/30-10:32:47.185 40e4 Level-0 table #144: 23742 bytes OK
+2025/10/30-10:32:47.188 40e4 Delete type=0 #141

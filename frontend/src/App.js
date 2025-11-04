@@ -1,23 +1,25 @@
 import React from 'react';
 import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { authService } from './services/authService';
-import Login from './pages/Login';
-import Index from './pages/Index';
-import Usuarios from './pages/Usuarios';
-import Almacenes from './pages/Almacenes';
-import Productos from './pages/Productos';
-import IngresosAcademicos from './pages/IngresosAcademicos';
-import MovimientosGastos from './pages/MovimientosGastos';
-import Reportes from './pages/Reportes';
-import ComprasAdministradora from './pages/ComprasAdministradora';
-import CompraDetalle from './pages/CompraDetalle';
-import InventarioAlmacen from './pages/InventarioAlmacen';
-import ReportesVentasInventario from './pages/ReportesVentasInventario';
-import ResumenGananciasPerdidas from './pages/ResumenGananciasPerdidas';
-import Tienda from './pages/Tienda';
-import SistemaBancario from './pages/SistemaBancario';
-import ReportesBancarios from './pages/ReportesBancarios';
-import DashboardDirector from './pages/DashboardDirector';
+import Login from './pages/microservices/common/Login';
+import Index from './pages/microservices/common/Index';
+import Usuarios from './pages/microservices/academia/Usuarios';
+import Almacenes from './pages/microservices/productos/Almacenes';
+import Productos from './pages/microservices/productos/Productos';
+import IngresosAcademicos from './pages/microservices/inscripciones/IngresosAcademicos';
+import MovimientosGastos from './pages/microservices/productos/MovimientosGastos';
+import Reportes from './pages/microservices/reports/Reportes';
+import ComprasAdministradora from './pages/microservices/productos/ComprasAdministradora';
+import CompraDetalle from './pages/microservices/productos/CompraDetalle';
+import InventarioAlmacen from './pages/microservices/productos/InventarioAlmacen';
+import ReportesVentasInventario from './pages/microservices/reports/ReportesVentasInventario';
+import ResumenGananciasPerdidas from './pages/microservices/reports/ResumenGananciasPerdidas';
+import Tienda from './pages/microservices/productos/Tienda';
+import Academia from './pages/microservices/academia/Academia';
+import ServiciosAdmin from './pages/microservices/academia/ServiciosAdmin';
+import AdquisicionServicios from './pages/microservices/inscripciones/AdquisicionServicios';
+
+import DashboardDirector from './pages/microservices/common/DashboardDirector';
 import Layout from './components/Layout';
 
 // Importar estilos responsivos personalizados
@@ -80,7 +82,7 @@ function App() {
           <Route 
             path="usuarios" 
             element={
-              <ProtectedRoute allowedRoles={['administrador', 'director']}>
+              <ProtectedRoute allowedRoles={['Administrador', 'Director']}>
                 <Usuarios />
               </ProtectedRoute>
             } 
@@ -90,7 +92,7 @@ function App() {
           <Route 
             path="almacenes" 
             element={
-              <ProtectedRoute allowedRoles={['administrador', 'director']}>
+              <ProtectedRoute allowedRoles={['Administrador', 'Director']}>
                 <Almacenes />
               </ProtectedRoute>
             } 
@@ -100,7 +102,7 @@ function App() {
           <Route 
             path="productos" 
             element={
-              <ProtectedRoute allowedRoles={['administrador', 'tienda']}>
+              <ProtectedRoute allowedRoles={['Administrador', 'Tienda']}>
                 <Productos />
               </ProtectedRoute>
             } 
@@ -108,6 +110,23 @@ function App() {
           
           {/* Ingresos académicos - Todos los roles */}
           <Route path="ingresos-academicos" element={<IngresosAcademicos />} />
+          {/* Administración Académica */}
+          <Route 
+            path="academia" 
+            element={
+              <ProtectedRoute allowedRoles={['Administrador', 'Director']}>
+                <Academia />
+              </ProtectedRoute>
+            } 
+          />
+          <Route 
+            path="servicios" 
+            element={
+              <ProtectedRoute allowedRoles={['Administrador', 'Director']}>
+                <ServiciosAdmin />
+              </ProtectedRoute>
+            } 
+          />
           
           {/* Movimientos y gastos - Todos los roles */}
           <Route path="movimientos-gastos" element={<MovimientosGastos />} />
@@ -121,7 +140,7 @@ function App() {
           <Route 
             path="compras-administradora" 
             element={
-              <ProtectedRoute allowedRoles={['administrador']}>
+              <ProtectedRoute allowedRoles={['Administrador']}>
                 <ComprasAdministradora />
               </ProtectedRoute>
             } 
@@ -131,7 +150,7 @@ function App() {
           <Route 
             path="compra-detalle/:id" 
             element={
-              <ProtectedRoute allowedRoles={['administrador']}>
+              <ProtectedRoute allowedRoles={['Administrador']}>
                 <CompraDetalle />
               </ProtectedRoute>
             } 
@@ -141,7 +160,7 @@ function App() {
           <Route 
             path="inventario-almacen" 
             element={
-              <ProtectedRoute allowedRoles={['administrador', 'tienda']}>
+              <ProtectedRoute allowedRoles={['Administrador', 'Tienda']}>
                 <InventarioAlmacen />
               </ProtectedRoute>
             } 
@@ -151,8 +170,18 @@ function App() {
           <Route 
             path="tienda" 
             element={
-              <ProtectedRoute allowedRoles={['administrador', 'tienda']}>
+              <ProtectedRoute allowedRoles={['Administrador', 'Tienda']}>
                 <Tienda />
+              </ProtectedRoute>
+            } 
+          />
+
+          {/* Gestión Inscripciones: Adquisición de Servicios */}
+          <Route 
+            path="adquisicion-servicios" 
+            element={
+              <ProtectedRoute allowedRoles={['Administrador', 'Director']}>
+                <AdquisicionServicios />
               </ProtectedRoute>
             } 
           />
@@ -171,40 +200,18 @@ function App() {
           <Route 
             path="resumen-ganancias-perdidas" 
             element={
-              <ProtectedRoute allowedRoles={['administrador', 'director']}>
+              <ProtectedRoute allowedRoles={['Administrador', 'Director']}>
                 <ResumenGananciasPerdidas />
               </ProtectedRoute>
             } 
           />
           
-          {/* === SISTEMA BANCARIO INTERNO === */}
-          
           {/* Dashboard específico para directores */}
           <Route 
             path="dashboard-director" 
             element={
-              <ProtectedRoute allowedRoles={['director']}>
+              <ProtectedRoute allowedRoles={['Director']}>
                 <DashboardDirector />
-              </ProtectedRoute>
-            } 
-          />
-          
-          {/* Dashboard del sistema bancario - Administrador y director */}
-          <Route 
-            path="sistema-bancario" 
-            element={
-              <ProtectedRoute allowedRoles={['administrador', 'director']}>
-                <SistemaBancario />
-              </ProtectedRoute>
-            }
-          />
-          
-          {/* Reportes bancarios - Solo administrador */}
-          <Route 
-            path="reportes-bancarios" 
-            element={
-              <ProtectedRoute allowedRoles={['administrador']}>
-                <ReportesBancarios />
               </ProtectedRoute>
             } 
           />

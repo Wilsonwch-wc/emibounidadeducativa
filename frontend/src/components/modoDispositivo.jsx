@@ -1,7 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
+  const [expandedMenus, setExpandedMenus] = useState({});
+
   if (!isOpen) return null;
+
+  // Función para manejar la expansión de menús
+  const toggleMenu = (menuKey) => {
+    setExpandedMenus(prev => ({
+      ...prev,
+      [menuKey]: !prev[menuKey]
+    }));
+  };
 
   // Definir menús según el rol del usuario
   const getMenuItems = () => {
@@ -9,101 +19,103 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
       {
         icon: 'fas fa-home',
         label: 'Dashboard',
-        path: ''
+        path: '',
+        type: 'simple'
       }
     ];
 
-    if (user?.rol === 'tienda') {
+    if (user?.rol === 'Tienda') {
       return [
         ...commonItems,
         {
           icon: 'fas fa-store',
           label: 'Tienda',
-          path: 'tienda'
+          path: 'tienda',
+          type: 'simple'
         },
         {
           icon: 'fas fa-file-invoice-dollar',
           label: 'Reporte de Ventas',
-          path: 'reporte-ventas'
+          path: 'reporte-ventas',
+          type: 'simple'
         }
       ];
     }
 
-    // Para administrador - menú completo
-    if (user?.rol === 'administrador') {
+    // Para administrador - menú completo con submenús
+    if (user?.rol === 'Administrador') {
       return [
         ...commonItems,
         {
-          icon: 'fas fa-users',
-          label: 'Usuarios',
-          path: 'usuarios'
-        },
-        {
-          icon: 'fas fa-list',
-          label: 'Estudiantes',
-          path: 'estudiantes'
-        },
-        {
-          icon: 'fas fa-gift',
-          label: 'Becas',
-          path: 'becas'
-        },
-        {
-          icon: 'fas fa-file-contract',
-          label: 'Compromiso Económico',
-          path: 'compromiso'
-        },
-        {
           icon: 'fas fa-graduation-cap',
-          label: 'Academia',
-          path: 'academia'
+          label: 'Administración Académica',
+          type: 'dropdown',
+          key: 'admin-academica',
+          items: [
+            { icon: 'fas fa-users', label: 'Usuarios', path: 'usuarios' },
+            { icon: 'fas fa-gift', label: 'Becas', path: 'becas' },
+            { icon: 'fas fa-graduation-cap', label: 'Academia', path: 'academia' },
+            { icon: 'fas fa-cogs', label: 'Servicios', path: 'servicios' }
+          ]
         },
         {
-          icon: 'fas fa-warehouse',
-          label: 'Almacenes',
-          path: 'almacenes'
+          icon: 'fas fa-clipboard-list',
+          label: 'Gestión Inscripciones',
+          type: 'dropdown',
+          key: 'gestion-inscripciones',
+          items: [
+            { icon: 'fas fa-list', label: 'Estudiantes', path: 'estudiantes' },
+            { icon: 'fas fa-file-contract', label: 'Compromiso Económico', path: 'compromiso' },
+            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' },
+            { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos' },
+            { icon: 'fas fa-shopping-cart', label: 'Adquisición de Servicios', path: 'adquisicion-servicios' }
+          ]
         },
         {
-          icon: 'fas fa-boxes',
-          label: 'Productos',
-          path: 'productos'
-        },
-        {
-          icon: 'fas fa-money-bill-wave',
-          label: 'Movimiento de Gastos',
-          path: 'movimientos-gastos'
-        },
-        {
-          icon: 'fas fa-chart-line',
-          label: 'Reportes',
-          path: 'reportes'
-        },
-        {
-          icon: 'fas fa-university',
-          label: 'Ingresos Académicos',
-          path: 'ingresos-academicos'
-        },
-        {
-          icon: 'fas fa-university',
-          label: 'Sistema Bancario',
-          path: 'sistema-bancario'
-        },
-        {
-          icon: 'fas fa-chart-bar',
-          label: 'Reportes Bancarios',
-          path: 'reportes-bancarios'
+          icon: 'fas fa-shopping-cart',
+          label: 'Gestión Productos',
+          type: 'dropdown',
+          key: 'gestion-productos',
+          items: [
+            { icon: 'fas fa-warehouse', label: 'Almacén', path: 'almacenes' },
+            { icon: 'fas fa-boxes', label: 'Productos', path: 'productos' },
+            { icon: 'fas fa-money-bill-wave', label: 'Movimientos Gastos', path: 'movimientos-gastos' }
+          ]
         }
       ];
     }
 
-    // Para director - solo Panel de Dirección
-    if (user?.rol === 'director') {
+    // Para director - menús específicos
+    if (user?.rol === 'Director') {
       return [
         ...commonItems,
         {
           icon: 'fas fa-user-tie',
           label: 'Panel de Dirección',
-          path: 'dashboard-director'
+          path: 'dashboard-director',
+          type: 'simple'
+        },
+        {
+          icon: 'fas fa-clipboard-list',
+          label: 'Gestión Inscripciones',
+          type: 'dropdown',
+          key: 'gestion-inscripciones-director',
+          items: [
+            { icon: 'fas fa-list', label: 'Estudiantes', path: 'estudiantes' },
+            { icon: 'fas fa-file-contract', label: 'Compromiso Económico', path: 'compromiso' },
+            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' },
+            { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos' }
+          ]
+        },
+        {
+          icon: 'fas fa-graduation-cap',
+          label: 'Administración Académica',
+          type: 'dropdown',
+          key: 'admin-academica-director',
+          items: [
+            { icon: 'fas fa-gift', label: 'Becas', path: 'becas' },
+            { icon: 'fas fa-graduation-cap', label: 'Academia', path: 'academia' }
+          ]
         }
       ];
     }
@@ -140,7 +152,12 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
         tabIndex="-1"
       >
         <div className="modal-dialog modal-dialog-start" style={{ margin: 0, height: '100vh', maxWidth: '300px' }}>
-          <div className="modal-content" style={{ height: '100vh', borderRadius: 0, border: 'none' }}>
+          <div className="modal-content" style={{ 
+            height: '100vh', 
+            borderRadius: 0, 
+            border: 'none',
+            animation: 'slideInLeft 0.3s ease-out'
+          }}>
             {/* Header con información del usuario */}
             <div className="modal-header bg-primary text-white" style={{ borderBottom: '1px solid #dee2e6' }}>
               <div className="d-flex align-items-center">
@@ -165,20 +182,62 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
             <div className="modal-body p-0" style={{ overflowY: 'auto' }}>
               <div className="list-group list-group-flush">
                 {menuItems.map((item, index) => (
-                  <button
-                    key={index}
-                    className="list-group-item list-group-item-action border-0 py-3 px-4"
-                    onClick={() => handleItemClick(item.path)}
-                    style={{ 
-                      borderBottom: '1px solid #f8f9fa',
-                      transition: 'all 0.2s ease'
-                    }}
-                  >
-                    <div className="d-flex align-items-center">
-                      <i className={`${item.icon} text-primary me-3`} style={{ width: '20px' }}></i>
-                      <span className="fw-medium">{item.label}</span>
-                    </div>
-                  </button>
+                  <div key={index}>
+                    {item.type === 'simple' ? (
+                      <button
+                        className="list-group-item list-group-item-action border-0 py-3 px-4 mobile-menu-item"
+                        onClick={() => handleItemClick(item.path)}
+                        style={{ 
+                          borderBottom: '1px solid #f8f9fa',
+                          transition: 'all 0.2s ease'
+                        }}
+                      >
+                        <div className="d-flex align-items-center">
+                          <i className={`${item.icon} text-primary me-3`} style={{ width: '20px' }}></i>
+                          <span className="fw-medium">{item.label}</span>
+                        </div>
+                      </button>
+                    ) : (
+                      <div>
+                        <button
+                          className="list-group-item list-group-item-action border-0 py-3 px-4 d-flex align-items-center justify-content-between mobile-menu-item"
+                          onClick={() => toggleMenu(item.key)}
+                          style={{ 
+                            borderBottom: '1px solid #f8f9fa',
+                            transition: 'all 0.2s ease'
+                          }}
+                        >
+                          <div className="d-flex align-items-center">
+                            <i className={`${item.icon} text-primary me-3`} style={{ width: '20px' }}></i>
+                            <span className="fw-medium">{item.label}</span>
+                          </div>
+                          <i className={`fas fa-chevron-${expandedMenus[item.key] ? 'up' : 'down'} text-muted`}></i>
+                        </button>
+                        
+                        {expandedMenus[item.key] && (
+                          <div className="bg-light">
+                            {item.items.map((subItem, subIndex) => (
+                              <button
+                                key={subIndex}
+                                className="list-group-item list-group-item-action border-0 py-2 px-5 mobile-submenu-item"
+                                onClick={() => handleItemClick(subItem.path)}
+                                style={{ 
+                                  borderBottom: '1px solid #e9ecef',
+                                  transition: 'all 0.2s ease',
+                                  backgroundColor: '#f8f9fa'
+                                }}
+                              >
+                                <div className="d-flex align-items-center">
+                                  <i className={`${subItem.icon} text-secondary me-3`} style={{ width: '20px', fontSize: '14px' }}></i>
+                                  <span className="text-muted">{subItem.label}</span>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
             </div>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import Login from './pages/Login';
-import Index from './pages/Index';
+import Login from './pages/microservices/common/Login';
+import Index from './pages/microservices/common/Index';
 import AuthService from './services/authService';
 
 function App() {
