@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { authService } from '../services/authService';
 import NotificationModal from '../components/NotificationModal';
 import { useNotification } from '../hooks/useNotification';
 
 function ComprasAdministradora() {
+  const navigate = useNavigate();
   const [compras, setCompras] = useState([]);
   const [loading, setLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
@@ -292,7 +294,7 @@ function ComprasAdministradora() {
                             <td>
                               <button 
                                 className="btn btn-sm btn-info"
-                                onClick={() => window.location.href = `#/compra-detalle/${compra.id}`}
+                                onClick={() => navigate(`/compra-detalle/${compra.id}`)}
                               >
                                 <i className="fa fa-eye"></i> Ver Detalle
                               </button>

@@ -15,14 +15,14 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
 
   // Definir menús según el rol del usuario
   const getMenuItems = () => {
-    const commonItems = [
-      {
-        icon: 'fas fa-home',
-        label: 'Dashboard',
-        path: '',
-        type: 'simple'
-      }
-    ];
+    // Ítems comunes para todos los roles (sin Dashboard por defecto)
+    const commonItems = [];
+    const adminDashboardItem = {
+      icon: 'fas fa-home',
+      label: 'Dashboard',
+      path: '',
+      type: 'simple'
+    };
 
     if (user?.rol === 'Tienda') {
       return [
@@ -45,6 +45,7 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
     // Para administrador - menú completo con submenús
     if (user?.rol === 'Administrador') {
       return [
+        adminDashboardItem,
         ...commonItems,
         {
           icon: 'fas fa-graduation-cap',
@@ -85,6 +86,30 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
       ];
     }
 
+    // Para secretaria - accesos de gestión de inscripciones
+    if (user?.rol === 'Secretaria') {
+      return [
+        ...commonItems,
+        {
+          icon: 'fas fa-user-secret',
+          label: 'Panel de Secretaría',
+          path: 'dashboard-secretaria',
+          type: 'simple'
+        },
+        {
+          icon: 'fas fa-clipboard-list',
+          label: 'Gestión Inscripciones',
+          type: 'dropdown',
+          key: 'gestion-inscripciones-secretaria',
+          items: [
+            { icon: 'fas fa-list', label: 'Estudiantes', path: 'estudiantes' },
+            { icon: 'fas fa-shopping-cart', label: 'Adquisición de Servicios', path: 'adquisicion-servicios' },
+            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' }
+          ]
+        }
+      ];
+    }
+
     // Para director - menús específicos
     if (user?.rol === 'Director') {
       return [
@@ -115,6 +140,30 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
           items: [
             { icon: 'fas fa-gift', label: 'Becas', path: 'becas' },
             { icon: 'fas fa-graduation-cap', label: 'Academia', path: 'academia' }
+          ]
+        }
+      ];
+    }
+
+    // Para cajero - accesos solicitados
+    if (user?.rol === 'Cajero') {
+      return [
+        ...commonItems,
+        {
+          icon: 'fas fa-cash-register',
+          label: 'Panel de Caja',
+          path: 'dashboard-cajero',
+          type: 'simple'
+        },
+        {
+          icon: 'fas fa-clipboard-list',
+          label: 'Gestión Inscripciones',
+          type: 'dropdown',
+          key: 'gestion-inscripciones-cajero',
+          items: [
+            { icon: 'fas fa-file-contract', label: 'Compromiso Económico', path: 'compromiso' },
+            { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos' },
+            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' }
           ]
         }
       ];

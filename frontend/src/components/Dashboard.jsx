@@ -108,8 +108,11 @@ function Dashboard() {
           <div className="card border-0 bg-gradient-primary text-white">
             <div className="card-body">
               <h1 className="h3 mb-2">
-                {getGreeting()}, {userInfo?.nombre}!
+                Panel Principal
               </h1>
+              <p className="mb-1 opacity-75">
+                {getGreeting()}, {userInfo?.nombre_completo || userInfo?.nombre || 'Usuario'}!
+              </p>
               <p className="mb-0 opacity-75">
                 Bienvenido al Sistema de Gestión Educativa - Rol: {userInfo?.rol}
               </p>
@@ -245,11 +248,11 @@ function Dashboard() {
               <ul className="list-unstyled mb-0">
                 <li className="mb-2">
                   <i className="fas fa-user text-primary me-2"></i>
-                  <strong>Usuario:</strong> {userInfo?.nombre}
+                  <strong>Usuario:</strong> {userInfo?.nombre_completo || userInfo?.nombre || 'Usuario'}
                 </li>
                 <li className="mb-2">
                   <i className="fas fa-envelope text-primary me-2"></i>
-                  <strong>Email:</strong> {userInfo?.email}
+                  <strong>Email:</strong> {userInfo?.correo || userInfo?.email || 'Sin correo'}
                 </li>
                 <li className="mb-2">
                   <i className="fas fa-shield-alt text-primary me-2"></i>

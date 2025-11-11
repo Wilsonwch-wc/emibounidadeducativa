@@ -5,6 +5,7 @@ import '../../../assets/css/kaiadmin.min.css';
 import '../../../assets/css/demo.css';
 import '@fortawesome/fontawesome-free/css/all.min.css';
 import AuthService from '../../../services/authService';
+import { Link } from 'react-router-dom';
 
 function Login({ onLogin }) {
   const [formData, setFormData] = useState({
@@ -34,13 +35,13 @@ function Login({ onLogin }) {
 
       if (result.ok) {
         // Validar el rol aquí
-        if (result.user.rol === 'Administrador' || result.user.rol === 'Director' || result.user.rol === 'Secretaria' || result.user.rol === 'Tienda') {
+        if (result.user.rol === 'Administrador' || result.user.rol === 'Director' || result.user.rol === 'Secretaria' || result.user.rol === 'Tienda' || result.user.rol === 'Cajero') {
           setSuccess(true);
           setTimeout(() => {
             if (onLogin) onLogin(result.user);
           }, 1000);
         } else {
-          setError('Acceso denegado. Solo administradores, directores, secretarias y personal de tienda pueden acceder al sistema.');
+          setError('Acceso denegado. Solo administradores, directores, secretarias, cajeros y personal de tienda pueden acceder al sistema.');
           setSuccess(false);
         }
       } else {
@@ -274,27 +275,23 @@ function Login({ onLogin }) {
                       </>
                     )}
                   </button>
+                  {/* Enlace de recuperación de contraseña */}
+                  <div className="text-center mt-3">
+                    <Link to="/recuperar-password" className="text-decoration-none" style={{ color: '#2a5298' }}>
+                      ¿Olvidaste tu contraseña? Recuperar acceso
+                    </Link>
+                  </div>
                 </form>
 
                 {/* Footer */}
-                <div className="text-center mt-4">
-                  <p className="text-muted small mb-2">
-                    <i className="fas fa-shield-alt me-1"></i>
-                    Acceso restringido a personal autorizado
-                  </p>
-                  <div className="d-flex justify-content-center gap-3">
-                    <span className="badge bg-primary">Administrador</span>
-                    <span className="badge bg-success">Director</span>
-                    <span className="badge bg-info">Tienda</span>
-                  </div>
-                </div>
+            
               </div>
             </div>
 
             {/* Footer adicional */}
             <div className="text-center mt-4">
               <p className="text-white-50 small mb-0">
-                © 2024 Unidad Educativa - Sistema de Gestión Académica
+                © 2025 Unidad Educativa - Sistema Académica
               </p>
             </div>
           </div>

@@ -97,6 +97,100 @@ class AuthService {
     }
   }
 
+  // Solicitar recuperación de contraseña
+  static async solicitarRecuperacion({ usuario, correo }) {
+    try {
+      const response = await fetch(`${API_URL}/auth/recuperar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ usuario, correo })
+      });
+      const data = await response.json();
+      return data;
+    } catch (error) {
+      return { ok: false, message: 'Error de conexión' };
+    }
+  }
+
+  // Restablecer contraseña con token
+  static async restablecerConToken({ token, nueva_password }) {
+    try {
+      const response = await fetch(`${API_URL}/auth/restablecer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, nueva_password })
+      });
+      const data = await response.json();
+      return data;
+    } catch (error) {
+      return { ok: false, message: 'Error de conexión' };
+    }
+  }
+
+  // Obtener perfil del usuario actual
+  static async obtenerPerfil() {
+    try {
+      const token = this.getToken();
+      const response = await fetch(`${API_URL}/auth/perfil`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      const data = await response.json();
+      if (data.ok && data.user) {
+        // Actualizar datos del usuario en localStorage
+        this.setAuth(token, data.user);
+      }
+      return data;
+    } catch (error) {
+      return { ok: false, message: 'Error de conexión' };
+    }
+  }
+
+  // Actualizar perfil del usuario actual
+  static async actualizarPerfil({ nombre_completo, correo }) {
+    try {
+      const token = this.getToken();
+      const response = await fetch(`${API_URL}/auth/perfil`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ nombre_completo, correo })
+      });
+      const data = await response.json();
+      if (data.ok && data.user) {
+        // Actualizar datos del usuario en localStorage
+        this.setAuth(token, data.user);
+      }
+      return data;
+    } catch (error) {
+      return { ok: false, message: 'Error de conexión' };
+    }
+  }
+
+  // Cambiar contraseña (usuario autenticado)
+  static async cambiarPassword({ password_actual, password_nueva }) {
+    try {
+      const token = this.getToken();
+      const response = await fetch(`${API_URL}/auth/cambiar-password`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ password_actual, password_nueva })
+      });
+      const data = await response.json();
+      return data;
+    } catch (error) {
+      return { ok: false, message: 'Error de conexión' };
+    }
+  }
+
   // Logout
   static logout() {
     this.clearAuth();

@@ -11,7 +11,7 @@ function Usuarios() {
   const [error, setError] = useState(null);
   const [showModal, setShowModal] = useState(false);
   const [modalType, setModalType] = useState('crear'); // 'crear' o 'editar'
-  const [form, setForm] = useState({ usuario: '', password: '', nombre: '', rol_id: 1 });
+  const [form, setForm] = useState({ usuario: '', password: '', nombre: '', rol_id: 1, correo: '' });
   const [editId, setEditId] = useState(null);
   const [roles, setRoles] = useState([]);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -82,18 +82,19 @@ function Usuarios() {
         usuario: usuario.usuario,
         password: '',
         nombre: usuario.nombre,
-        rol_id: usuario.rol_id || 1
+        rol_id: usuario.rol_id || 1,
+        correo: usuario.correo || ''
       });
       setEditId(usuario.id);
     } else {
-      setForm({ usuario: '', password: '', nombre: '', rol_id: 1 });
+      setForm({ usuario: '', password: '', nombre: '', rol_id: 1, correo: '' });
       setEditId(null);
     }
   };
 
   const closeModal = () => {
     setShowModal(false);
-    setForm({ usuario: '', password: '', nombre: '', rol_id: 1 });
+    setForm({ usuario: '', password: '', nombre: '', rol_id: 1, correo: '' });
     setEditId(null);
   };
 
@@ -274,6 +275,7 @@ function Usuarios() {
               <th>ID</th>
               <th>Usuario</th>
               <th>Nombre Completo</th>
+              <th>Correo</th>
               <th>Rol</th>
               <th>Acciones</th>
             </tr>
@@ -284,6 +286,7 @@ function Usuarios() {
                 <td>{u.id}</td>
                 <td>{u.usuario}</td>
                 <td>{u.nombre}</td>
+                <td>{u.correo || '-'}</td>
                 <td>{u.rol}</td>
                 <td>
                   <button className="btn btn-sm btn-warning me-2" onClick={() => openModal('editar', u)}>Editar</button>
@@ -317,6 +320,10 @@ function Usuarios() {
                   <div className="mb-3">
                     <label className="form-label">Nombre Completo</label>
                     <input type="text" className="form-control" name="nombre" value={form.nombre} onChange={handleChange} required />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Correo</label>
+                    <input type="email" className="form-control" name="correo" value={form.correo} onChange={handleChange} placeholder="usuario@dominio.com" />
                   </div>
                   <div className="mb-3">
                     <label className="form-label">Rol</label>

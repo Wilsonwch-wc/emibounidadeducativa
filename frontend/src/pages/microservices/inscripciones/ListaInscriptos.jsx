@@ -52,6 +52,10 @@ function ListaInscriptos() {
   const [inscriptoToDelete, setInscriptoToDelete] = useState(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [pendingSubmit, setPendingSubmit] = useState(false);
+  // Estado para el wizard multi-paso
+  const [currentStep, setCurrentStep] = useState(1);
+  // Flag para controlar si se puede hacer submit (solo cuando se hace clic en Finalizar)
+  const [allowSubmit, setAllowSubmit] = useState(false);
 
   // Estados para el modal de preinscripción
   const [showPreinscripcionModal, setShowPreinscripcionModal] = useState(false);
@@ -335,6 +339,47 @@ function ListaInscriptos() {
     });
   };
 
+  // Validación por paso
+  const validateStep = (step) => {
+    if (step === 1) {
+      // Validar campos requeridos del paso 1
+      const requiredFields = ['codigo_estudiante', 'nombre', 'apellido_paterno', 'apellido_materno', 'ci_estudiante', 'fecha_nacimiento', 'lugar_nacimiento', 'direccion', 'genero'];
+      const missingFields = requiredFields.filter(field => !formData[field] || formData[field].trim() === '');
+      
+      if (missingFields.length > 0) {
+        showError('Campos requeridos', 'Por favor complete todos los campos marcados con * antes de continuar.');
+        return false;
+      }
+    }
+    // Pasos 2 y 3 no tienen campos requeridos, permitir avanzar
+    return true;
+  };
+
+  // Funciones de navegación del wizard
+  const nextStep = () => {
+    if (validateStep(currentStep)) {
+      const nextStepValue = Math.min(currentStep + 1, 3);
+      console.log('Cambiando de paso', currentStep, 'a', nextStepValue);
+      setCurrentStep(nextStepValue);
+      // Scroll al inicio del modal al cambiar de paso
+      setTimeout(() => {
+        const modalBody = document.querySelector('.modal-body');
+        if (modalBody) {
+          modalBody.scrollTop = 0;
+        }
+      }, 100);
+    }
+  };
+
+  const prevStep = () => {
+    setCurrentStep(prev => Math.max(prev - 1, 1));
+    // Scroll al inicio del modal al cambiar de paso
+    const modalBody = document.querySelector('.modal-body');
+    if (modalBody) {
+      modalBody.scrollTop = 0;
+    }
+  };
+
   const abrirModal = async (inscripto = null) => {
     if (inscripto) {
       try {
@@ -384,6 +429,8 @@ function ListaInscriptos() {
             setEditingInscripto(data);
             setFormData(formDataCompleto);
             setShowModal(true);
+            setCurrentStep(1); // Resetear al paso 1 al abrir modal para editar
+            setAllowSubmit(false); // Resetear el flag de submit
           }, 0);
         } else {
           showError('Error al cargar datos', 'Error al cargar los datos del inscripto: ' + data.message);
@@ -409,12 +456,16 @@ function ListaInscriptos() {
       seguro_medico: '', ci_estudiante: ''
       });
       setShowModal(true);
+      setCurrentStep(1); // Resetear al paso 1 al abrir modal para nuevo estudiante
+      setAllowSubmit(false); // Resetear el flag de submit
     }
   };
 
   const cerrarModal = () => {
     setShowModal(false);
     setEditingInscripto(null);
+    setCurrentStep(1); // Resetear al paso 1 al cerrar modal
+    setAllowSubmit(false); // Resetear el flag de submit
     // Reset del formulario
     setFormData({
       nombre: '',
@@ -452,12 +503,45 @@ function ListaInscriptos() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    e.stopPropagation();
+    
+    console.log('handleSubmit llamado - currentStep:', currentStep, 'editingInscripto:', editingInscripto, 'showModal:', showModal, 'allowSubmit:', allowSubmit);
+    
+    // Verificar que el modal esté abierto
+    if (!showModal) {
+      console.log('Modal no está abierto, cancelando submit');
+      return;
+    }
+    
+    // Si no está editando y no está en el paso 3, no hacer submit
+    if (!editingInscripto && currentStep !== 3) {
+      console.log('Intento de submit antes del paso 3, avanzando al siguiente paso');
+      // Si se intenta hacer submit antes del paso 3, avanzar al siguiente paso
+      nextStep();
+      return;
+    }
+    
+    // CRÍTICO: Si no está editando y estamos en el paso 3, solo permitir submit si allowSubmit es true
+    if (!editingInscripto && currentStep === 3 && !allowSubmit) {
+      console.log('Submit bloqueado - allowSubmit es false. Solo se permite submit con clic explícito en Finalizar.');
+      return;
+    }
+    
+    // Validar que realmente estamos en el paso 3 antes de enviar
+    if (!editingInscripto && currentStep !== 3) {
+      console.log('Intento de submit fuera del paso 3, paso actual:', currentStep);
+      return;
+    }
+    
     if (editingInscripto) {
       setPendingSubmit(true);
       setShowUpdateModal(true);
       return;
     }
-    try {
+    
+    // Solo proceder si estamos en el paso 3 y allowSubmit es true
+    if (currentStep === 3 && allowSubmit) {
+      try {
       const token = localStorage.getItem('token');
       const url = 'http://' + window.location.hostname + ':3001/api/estudiantes';
       const response = await fetch(url, {
@@ -471,14 +555,18 @@ function ListaInscriptos() {
       const data = await response.json();
       if (data.ok) {
         showSuccess('Estudiante registrado', 'Estudiante registrado exitosamente');
+        setAllowSubmit(false); // Resetear el flag
         cerrarModal();
         cargarInscriptos();
       } else {
+        setAllowSubmit(false); // Resetear el flag en caso de error
         showError('Error al registrar', 'Error al registrar estudiante: ' + (data.message || 'Error desconocido'));
       }
-    } catch (error) {
-      console.error('Error en handleSubmit:', error);
-      showError('Error de conexión', 'Error de conexión al registrar estudiante. Verifique su conexión a internet y que el servidor esté funcionando.');
+      } catch (error) {
+        console.error('Error en handleSubmit:', error);
+        setAllowSubmit(false); // Resetear el flag en caso de error
+        showError('Error de conexión', 'Error de conexión al registrar estudiante. Verifique su conexión a internet y que el servidor esté funcionando.');
+      }
     }
   };
 
@@ -1259,12 +1347,6 @@ function ListaInscriptos() {
                     <th>Apellido Paterno</th>
                     <th>Apellido Materno</th>
                     <th>CI Estudiante</th>
-                    <th>Nivel</th>
-                    <th>Curso</th>
-                    <th>Tiene Nivel</th>
-                    <th>Tiene Curso</th>
-                    <th>Tiene Compromiso</th>
-                    <th>Estado Compromiso</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
@@ -1276,34 +1358,6 @@ function ListaInscriptos() {
                       <td>{inscripto.apellido_paterno}</td>
                       <td>{inscripto.apellido_materno}</td>
                       <td>{inscripto.ci_estudiante}</td>
-                      <td>{inscripto.nivel_nombre || inscripto.nivel || ''}</td>
-                      <td>{inscripto.curso_nombre || ''}</td>
-                      <td>
-                        <span className={`badge ${inscripto.tiene_nivel === 'Sí' ? 'bg-success' : 'bg-warning'}`}>
-                          {inscripto.tiene_nivel || 'No'}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`badge ${inscripto.tiene_curso === 'Sí' ? 'bg-success' : 'bg-warning'}`}>
-                          {inscripto.tiene_curso || 'No'}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`badge ${inscripto.tiene_compromiso === 'Sí' ? 'bg-success' : 'bg-danger'}`}>
-                          {inscripto.tiene_compromiso || 'No'}
-                        </span>
-                      </td>
-                      <td>
-                        {inscripto.estado_compromiso && (
-                          <span className={`badge ${
-                            inscripto.estado_compromiso === 'activo' ? 'bg-primary' : 
-                            inscripto.estado_compromiso === 'concluido' ? 'bg-dark' : 
-                            'bg-secondary'
-                          }`}>
-                            {inscripto.estado_compromiso}
-                          </span>
-                        )}
-                      </td>
                       <td>
                         {/* Botones de acciones CRUD aquí */}
                         <div className="btn-group" role="group">
@@ -1357,10 +1411,56 @@ function ListaInscriptos() {
                 </h5>
                 <button type="button" className="btn-close" onClick={cerrarModal}></button>
               </div>
-              <form onSubmit={handleSubmit}>
+              <form onSubmit={handleSubmit} onKeyDown={(e) => {
+                try {
+                  // Prevenir submit al presionar Enter en campos de texto, excepto cuando se está en el paso 3
+                  if (e.key === 'Enter' && !editingInscripto && currentStep !== 3) {
+                    const target = e.target;
+                    // Solo prevenir si es un input de texto, no un botón
+                    if (target && target.tagName === 'INPUT' && target.type !== 'submit' && target.type !== 'button') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      nextStep();
+                    }
+                  }
+                } catch (error) {
+                  console.error('Error en onKeyDown:', error);
+                }
+              }}>
                 <div className="modal-body">
-                  {/* Botón para llenar datos aleatorios (solo para nuevos estudiantes) */}
+                  {/* Stepper - Indicador de pasos */}
                   {!editingInscripto && (
+                    <div className="mb-4">
+                      <div className="d-flex justify-content-between align-items-center mb-3">
+                        <div className={`step-indicator ${currentStep >= 1 ? 'active' : ''} ${currentStep > 1 ? 'completed' : ''}`} style={{ flex: 1, textAlign: 'center' }}>
+                          <div className={`rounded-circle d-inline-flex align-items-center justify-content-center ${currentStep >= 1 ? 'bg-primary text-white' : 'bg-secondary text-white'}`} style={{ width: '40px', height: '40px', marginBottom: '8px' }}>
+                            {currentStep > 1 ? <i className="fas fa-check"></i> : '1'}
+                          </div>
+                          <div className="small fw-bold">Datos Principales</div>
+                        </div>
+                        <div className={`step-line ${currentStep > 1 ? 'completed' : ''}`} style={{ flex: 1, height: '2px', backgroundColor: currentStep > 1 ? '#0d6efd' : '#dee2e6', margin: '0 10px', marginTop: '-20px' }}></div>
+                        <div className={`step-indicator ${currentStep >= 2 ? 'active' : ''} ${currentStep > 2 ? 'completed' : ''}`} style={{ flex: 1, textAlign: 'center' }}>
+                          <div className={`rounded-circle d-inline-flex align-items-center justify-content-center ${currentStep >= 2 ? 'bg-primary text-white' : 'bg-secondary text-white'}`} style={{ width: '40px', height: '40px', marginBottom: '8px' }}>
+                            {currentStep > 2 ? <i className="fas fa-check"></i> : '2'}
+                          </div>
+                          <div className="small fw-bold">Padre/Madre</div>
+                        </div>
+                        <div className={`step-line ${currentStep > 2 ? 'completed' : ''}`} style={{ flex: 1, height: '2px', backgroundColor: currentStep > 2 ? '#0d6efd' : '#dee2e6', margin: '0 10px', marginTop: '-20px' }}></div>
+                        <div className={`step-indicator ${currentStep >= 3 ? 'active' : ''}`} style={{ flex: 1, textAlign: 'center' }}>
+                          <div className={`rounded-circle d-inline-flex align-items-center justify-content-center ${currentStep >= 3 ? 'bg-primary text-white' : 'bg-secondary text-white'}`} style={{ width: '40px', height: '40px', marginBottom: '8px' }}>
+                            3
+                          </div>
+                          <div className="small fw-bold">Autorizados/Salud</div>
+                        </div>
+                      </div>
+                      <div className="text-center">
+                        <span className="badge bg-info">Paso {currentStep} de 3</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Botón para llenar datos aleatorios (solo para nuevos estudiantes, solo en paso 1) */}
+                  {!editingInscripto && currentStep === 1 && (
                     <div className="mb-3 text-center">
                       <button 
                         type="button" 
@@ -1373,13 +1473,16 @@ function ListaInscriptos() {
                       </button>
                     </div>
                   )}
-                  <div className="row g-3">
-                    {/* Campos principales */}
-                    <div className="col-12 mt-4">
-                      <h6 className="bg-primary text-white p-2 rounded shadow-sm d-flex align-items-center">
-                        <i className="fas fa-id-card me-2"></i> Datos Principales del Estudiante
-                      </h6>
-                    </div>
+
+                  <div className="row g-3" style={{ transition: 'opacity 0.3s ease' }}>
+                    {/* PASO 1: Datos Principales del Estudiante */}
+                    {(currentStep === 1 || editingInscripto) && (
+                      <>
+                        <div className="col-12 mt-4">
+                          <h6 className="bg-primary text-white p-2 rounded shadow-sm d-flex align-items-center">
+                            <i className="fas fa-id-card me-2"></i> Datos Principales del Estudiante
+                          </h6>
+                        </div>
                     <div className="col-md-4">
                       <label className="form-label">Código Estudiante *</label>
                       <input
@@ -1482,14 +1585,18 @@ function ListaInscriptos() {
                         <option value="F">Femenino</option>
                       </select>
                     </div>
+                      </>
+                    )}
 
-
-                    {/* Datos del padre */}
-                    <div className="col-12 mt-4">
-                      <h6 className="bg-info text-white p-2 rounded shadow-sm d-flex align-items-center">
-                        <i className="fas fa-male me-2"></i> Datos del Padre
-                      </h6>
-                    </div>
+                    {/* PASO 2: Datos del Padre y Madre */}
+                    {(currentStep === 2 || editingInscripto) && (
+                      <>
+                        {/* Datos del padre */}
+                        <div className="col-12 mt-4">
+                          <h6 className="bg-info text-white p-2 rounded shadow-sm d-flex align-items-center">
+                            <i className="fas fa-male me-2"></i> Datos del Padre
+                          </h6>
+                        </div>
                     <div className="col-md-4">
                       <label className="form-label">Nombres</label>
                       <input
@@ -1638,12 +1745,18 @@ function ListaInscriptos() {
                         onChange={handleChange}
                       />
                     </div>
-                    {/* Personas autorizadas */}
-                    <div className="col-12 mt-4">
-                      <h6 className="bg-success text-white p-2 rounded shadow-sm d-flex align-items-center">
-                        <i className="fas fa-users me-2"></i> Personas Autorizadas
-                      </h6>
-                    </div>
+                      </>
+                    )}
+
+                    {/* PASO 3: Personas Autorizadas y Salud */}
+                    {(currentStep === 3 || editingInscripto) && showModal && (
+                      <>
+                        {/* Personas autorizadas */}
+                        <div className="col-12 mt-4">
+                          <h6 className="bg-success text-white p-2 rounded shadow-sm d-flex align-items-center">
+                            <i className="fas fa-users me-2"></i> Personas Autorizadas
+                          </h6>
+                        </div>
                     <div className="col-md-3">
                       <label className="form-label">Autorizado 1 - Nombre</label>
                       <input
@@ -1725,6 +1838,8 @@ function ListaInscriptos() {
                         onChange={handleChange}
                       />
                     </div>
+                      </>
+                    )}
 
                   </div>
                 </div>
@@ -1732,9 +1847,44 @@ function ListaInscriptos() {
                   <button type="button" className="btn btn-secondary" onClick={cerrarModal}>
                     Cancelar
                   </button>
-                  <button type="submit" className="btn btn-primary">
-                    {editingInscripto ? 'Actualizar' : 'Registrar'}
-                  </button>
+                  {editingInscripto ? (
+                    <button type="submit" className="btn btn-primary">
+                      Actualizar
+                    </button>
+                  ) : (
+                    <>
+                      {currentStep > 1 && (
+                        <button type="button" className="btn btn-outline-secondary me-2" onClick={prevStep}>
+                          <i className="fas fa-arrow-left me-2"></i>Anterior
+                        </button>
+                      )}
+                      {currentStep < 3 ? (
+                        <button type="button" className="btn btn-primary" onClick={nextStep}>
+                          Siguiente<i className="fas fa-arrow-right ms-2"></i>
+                        </button>
+                      ) : (
+                        <button 
+                          type="button" 
+                          className="btn btn-success"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            console.log('Botón Finalizar clickeado - activando allowSubmit');
+                            setAllowSubmit(true);
+                            // Usar setTimeout para asegurar que el estado se actualice antes del submit
+                            setTimeout(() => {
+                              const form = e.target.closest('form');
+                              if (form) {
+                                form.requestSubmit();
+                              }
+                            }, 0);
+                          }}
+                        >
+                          <i className="fas fa-check me-2"></i>Finalizar
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               </form>
             </div>

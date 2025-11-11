@@ -1,18 +1,23 @@
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const SALT_ROUNDS = 10;
 
 // Clave secreta para JWT
 const JWT_SECRET = process.env.JWT_SECRET || 'tu_clave_secreta_super_segura_2024';
 
+
+
+
 // Función para configurar las rutas de gestión de usuarios
 function configurarRutasUsuarios(app, pool, authMiddleware) {
 
-  // ===== ENDPOINTS PARA GESTIÓN DE USUARIOS =====
+  // ===== LOGICA DE USUARIOS =====
 
   // Listar todos los usuarios
   app.get('/api/usuarios', authMiddleware, async (req, res) => {
     try {
       const [rows] = await pool.query(`
-        SELECT u.id, u.usuario, u.nombre_completo AS nombre, r.nombre AS rol, u.rol_id
+        SELECT u.id, u.usuario, u.nombre_completo AS nombre, u.correo, r.nombre AS rol, u.rol_id
         FROM usuarios u
         LEFT JOIN roles r ON u.rol_id = r.id
         ORDER BY u.nombre_completo
@@ -30,7 +35,7 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
   // Crear usuario
   app.post('/api/usuarios', authMiddleware, async (req, res) => {
     try {
-      const { usuario, password, nombre, rol_id } = req.body;
+      const { usuario, password, nombre, rol_id, correo } = req.body;
       
       // Validar datos requeridos
       if (!usuario || !password || !nombre || !rol_id) {
@@ -53,10 +58,11 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
         });
       }
 
-      // Crear el usuario
+      // Crear el usuario con contraseña hasheada
+      const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
       const [result] = await pool.query(
-        'INSERT INTO usuarios (usuario, password, nombre_completo, rol_id) VALUES (?, ?, ?, ?)',
-        [usuario, password, nombre, rol_id]
+        'INSERT INTO usuarios (usuario, password, nombre_completo, rol_id, correo) VALUES (?, ?, ?, ?, ?)',
+        [usuario, hashedPassword, nombre, rol_id, correo || null]
       );
 
       res.json({ 
@@ -76,7 +82,7 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
   // Actualizar usuario
   app.put('/api/usuarios/:id', authMiddleware, async (req, res) => {
     try {
-      const { usuario, password, nombre, rol_id } = req.body;
+      const { usuario, password, nombre, rol_id, correo } = req.body;
       
       // Verificar si el usuario existe
       const [existingUser] = await pool.query(
@@ -104,9 +110,22 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
         });
       }
 
+      // Determinar contraseña a guardar: mantener actual si no se envía, o hashear nueva si se envía
+      let newPassword = null;
+      if (password && password.trim() !== '') {
+        if (password.startsWith('$2a$') || password.startsWith('$2b$') || password.startsWith('$2y$')) {
+          newPassword = password;
+        } else {
+          newPassword = await bcrypt.hash(password, SALT_ROUNDS);
+        }
+      } else {
+        const [curr] = await pool.query('SELECT password FROM usuarios WHERE id = ?', [req.params.id]);
+        newPassword = curr.length ? curr[0].password : null;
+      }
+
       await pool.query(
-        'UPDATE usuarios SET usuario=?, password=?, nombre_completo=?, rol_id=? WHERE id=?',
-        [usuario, password, nombre, rol_id, req.params.id]
+        'UPDATE usuarios SET usuario=?, password=?, nombre_completo=?, rol_id=?, correo=? WHERE id=?',
+        [usuario, newPassword, nombre, rol_id, correo || null, req.params.id]
       );
       
       res.json({ 
@@ -167,20 +186,18 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
   app.post('/api/auth/login', async (req, res) => {
     try {
       const { usuario, password } = req.body;
-
       if (!usuario || !password) {
         return res.status(400).json({ 
           ok: false, 
           message: 'Usuario y contraseña son requeridos' 
         });
       }
-
       const [rows] = await pool.query(`
-        SELECT u.id, u.usuario, u.nombre_completo AS nombre, u.rol_id, r.nombre AS rol
+        SELECT u.id, u.usuario, u.password, u.nombre_completo AS nombre, u.correo, u.rol_id, r.nombre AS rol
         FROM usuarios u
         LEFT JOIN roles r ON u.rol_id = r.id
-        WHERE u.usuario = ? AND u.password = ?
-      `, [usuario, password]);
+        WHERE u.usuario = ?
+      `, [usuario]);
 
       if (rows.length === 0) {
         return res.status(401).json({ 
@@ -190,9 +207,15 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
       }
 
       const user = rows[0];
+      const passwordMatches = await bcrypt.compare(password, user.password);
+      if (!passwordMatches) {
+        return res.status(401).json({ ok: false, message: 'Credenciales incorrectas' });
+      }
 
-      // Verificar que el usuario sea administrador, director o tienda (rol_id = 1, 2, 3)
-      if (user.rol_id !== 1 && user.rol_id !== 2 && user.rol_id !== 3) {
+      // Verificar que el usuario tenga un rol permitido para acceder
+      // Permitidos: Administrador, Director, Secretaria, Cajero
+      const allowedRoles = ['Administrador', 'Director', 'Tienda', 'Secretaria', 'Cajero'];
+      if (!allowedRoles.includes(user.rol)) {
         return res.status(403).json({ 
           ok: false, 
           message: 'No tienes permisos para acceder al sistema' 
@@ -219,6 +242,8 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
           id: user.id,
           usuario: user.usuario,
           nombre: user.nombre,
+          nombre_completo: user.nombre,
+          correo: user.correo,
           rol: user.rol,
           rol_id: user.rol_id
         }
@@ -251,7 +276,7 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
         
         // Verificar que el usuario aún existe en la base de datos
         const [rows] = await pool.query(`
-          SELECT u.id, u.usuario, u.nombre_completo AS nombre, u.rol_id, r.nombre AS rol
+          SELECT u.id, u.usuario, u.nombre_completo AS nombre, u.correo, u.rol_id, r.nombre AS rol
           FROM usuarios u
           LEFT JOIN roles r ON u.rol_id = r.id
           WHERE u.id = ?
@@ -272,6 +297,8 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
             id: user.id,
             usuario: user.usuario,
             nombre: user.nombre,
+            nombre_completo: user.nombre,
+            correo: user.correo,
             rol: user.rol,
             rol_id: user.rol_id
           }
@@ -291,6 +318,76 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
     }
   });
 
+  // Obtener perfil del usuario actual
+  app.get('/api/auth/perfil', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT u.id, u.usuario, u.nombre_completo, u.correo, u.rol_id, r.nombre AS rol
+        FROM usuarios u
+        LEFT JOIN roles r ON u.rol_id = r.id
+        WHERE u.id = ?
+      `, [req.user.id]);
+
+      if (rows.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Usuario no encontrado' 
+        });
+      }
+
+      res.json({ 
+        ok: true,
+        user: rows[0]
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener perfil', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Actualizar perfil del usuario actual (nombre_completo, correo)
+  app.put('/api/auth/perfil', authMiddleware, async (req, res) => {
+    try {
+      const { nombre_completo, correo } = req.body;
+
+      if (!nombre_completo) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El nombre completo es requerido' 
+        });
+      }
+
+      // Actualizar datos del perfil
+      await pool.query(
+        'UPDATE usuarios SET nombre_completo = ?, correo = ? WHERE id = ?',
+        [nombre_completo, correo || null, req.user.id]
+      );
+
+      // Obtener datos actualizados
+      const [rows] = await pool.query(`
+        SELECT u.id, u.usuario, u.nombre_completo, u.correo, u.rol_id, r.nombre AS rol
+        FROM usuarios u
+        LEFT JOIN roles r ON u.rol_id = r.id
+        WHERE u.id = ?
+      `, [req.user.id]);
+
+      res.json({ 
+        ok: true,
+        message: 'Perfil actualizado exitosamente',
+        user: rows[0]
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al actualizar perfil', 
+        error: error.message 
+      });
+    }
+  });
+
   // Cambiar contraseña
   app.put('/api/auth/cambiar-password', authMiddleware, async (req, res) => {
     try {
@@ -303,23 +400,24 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
         });
       }
 
-      // Verificar contraseña actual
+      // Verificar contraseña actual con bcrypt
       const [rows] = await pool.query(
-        'SELECT id FROM usuarios WHERE id = ? AND password = ?',
-        [req.user.id, password_actual]
+        'SELECT id, password FROM usuarios WHERE id = ?',
+        [req.user.id]
       );
-
       if (rows.length === 0) {
-        return res.status(400).json({ 
-          ok: false, 
-          message: 'Contraseña actual incorrecta' 
-        });
+        return res.status(404).json({ ok: false, message: 'Usuario no encontrado' });
+      }
+      const matches = await bcrypt.compare(password_actual, rows[0].password);
+      if (!matches) {
+        return res.status(400).json({ ok: false, message: 'Contraseña actual incorrecta' });
       }
 
-      // Actualizar contraseña
+      // Actualizar contraseña hasheada
+      const hashedNew = await bcrypt.hash(password_nueva, SALT_ROUNDS);
       await pool.query(
         'UPDATE usuarios SET password = ? WHERE id = ?',
-        [password_nueva, req.user.id]
+        [hashedNew, req.user.id]
       );
 
       res.json({ 
@@ -332,6 +430,163 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
         message: 'Error al cambiar contraseña', 
         error: error.message 
       });
+    }
+  });
+
+  // Solicitar recuperación de contraseña (usuario o correo)
+  // Nuevo comportamiento: auto-restablecer y enviar la nueva contraseña por correo
+  app.post('/api/auth/recuperar', async (req, res) => {
+    try {
+      const { usuario, correo } = req.body;
+      if (!usuario && !correo) {
+        return res.status(400).json({ ok: false, message: 'Debe proporcionar usuario o correo' });
+      }
+
+      const params = [];
+      let where = '';
+      if (usuario) { where = 'u.usuario = ?'; params.push(usuario); }
+      else { where = 'u.correo = ?'; params.push(correo); }
+
+      const [rows] = await pool.query(
+        `SELECT u.id, u.usuario, u.correo FROM usuarios u WHERE ${where} LIMIT 1`,
+        params
+      );
+
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Usuario no encontrado' });
+      }
+
+      const user = rows[0];
+      if (!user.correo) {
+        return res.status(400).json({ ok: false, message: 'El usuario no tiene correo registrado. No se puede enviar la nueva contraseña.' });
+      }
+
+      // Generar nueva contraseña aleatoria
+      const crypto = require('crypto');
+      const nuevaPassword = crypto.randomBytes(6).toString('hex'); // 12 caracteres hex
+
+      // Resolver credenciales SMTP: ENV o archivo api.txt (normalizado sin espacios)
+      const fs = require('fs');
+      const path = require('path');
+      const readApiPass = () => {
+        const candidates = [
+          path.resolve(process.cwd(), '..', 'api.txt'),
+          path.resolve(process.cwd(), 'api.txt'),
+          path.resolve(__dirname, '../../../api.txt'),
+          path.resolve(__dirname, '../../api.txt'),
+        ];
+        for (const p of candidates) {
+          try {
+            if (fs.existsSync(p)) {
+              const raw = fs.readFileSync(p, 'utf8');
+              return (raw || '').replace(/\s+/g, '');
+            }
+          } catch (_) {}
+        }
+        return null;
+      };
+
+      const smtpUser = process.env.SMTP_USER || 'wilsonwc2110@gmail.com';
+      const smtpPass = process.env.SMTP_PASS || readApiPass();
+      if (!smtpPass) {
+        return res.status(400).json({ ok: false, message: 'No se puede enviar la nueva contraseña. Falta configuración SMTP.' });
+      }
+
+      try {
+        const nodemailer = require('nodemailer');
+        const transporter = nodemailer.createTransport({
+          host: 'smtp.gmail.com',
+          port: 587,
+          secure: false,
+          auth: {
+            user: smtpUser,
+            pass: smtpPass
+          }
+        });
+
+        const asunto = 'Nueva contraseña generada - Unidad Educativa';
+        const html = `
+          <p>Hola ${user.usuario},</p>
+          <p>Se ha generado automáticamente una nueva contraseña para tu cuenta.</p>
+          <p><strong>Nueva contraseña:</strong> ${nuevaPassword}</p>
+          <p>Por tu seguridad, inicia sesión y cámbiala inmediatamente desde tu perfil.</p>
+          <hr/>
+          <p>Si no solicitaste este cambio, por favor contacta al administrador.</p>
+        `;
+
+        await transporter.sendMail({
+          from: smtpUser,
+          to: user.correo,
+          subject: asunto,
+          html
+        });
+
+        // Solo si el correo fue enviado, actualizamos la contraseña (hasheada)
+        const hashedNew = await bcrypt.hash(nuevaPassword, SALT_ROUNDS);
+        await pool.query(
+          'UPDATE usuarios SET password = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?',
+          [hashedNew, user.id]
+        );
+
+        return res.json({ ok: true, message: 'Contraseña generada y enviada al correo.' });
+      } catch (mailError) {
+        console.warn('Error al enviar correo de auto-restablecimiento:', mailError.message);
+        return res.status(500).json({ ok: false, message: 'No se pudo enviar el correo con la nueva contraseña.', error: mailError.message });
+      }
+    } catch (error) {
+      res.status(500).json({ ok: false, message: 'Error en recuperación', error: error.message });
+    }
+  });
+
+  // Restablecer contraseña con token
+  app.post('/api/auth/restablecer', async (req, res) => {
+    try {
+      const { token, nueva_password } = req.body;
+      if (!token || !nueva_password) {
+        return res.status(400).json({ ok: false, message: 'Token y nueva contraseña son requeridos' });
+      }
+
+      const [rows] = await pool.query(
+        'SELECT id FROM usuarios WHERE reset_token = ? AND reset_expires > NOW() LIMIT 1',
+        [token]
+      );
+
+      if (rows.length === 0) {
+        return res.status(400).json({ ok: false, message: 'Token inválido o expirado' });
+      }
+
+      const userId = rows[0].id;
+      const hashedNew = await bcrypt.hash(nueva_password, SALT_ROUNDS);
+      await pool.query(
+        'UPDATE usuarios SET password = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?',
+        [hashedNew, userId]
+      );
+
+      res.json({ ok: true, message: 'Contraseña restablecida exitosamente' });
+    } catch (error) {
+      res.status(500).json({ ok: false, message: 'Error al restablecer contraseña', error: error.message });
+    }
+  });
+
+  // Administrador: migrar contraseñas en texto plano a bcrypt
+  app.post('/api/admin/hash-passwords', authMiddleware, async (req, res) => {
+    try {
+      if (!req.user || req.user.rol !== 'Administrador') {
+        return res.status(403).json({ ok: false, message: 'No autorizado' });
+      }
+      const [users] = await pool.query('SELECT id, password FROM usuarios');
+      let updated = 0;
+      for (const u of users) {
+        const pwd = u.password || '';
+        if (!(pwd.startsWith('$2a$') || pwd.startsWith('$2b$') || pwd.startsWith('$2y$'))) {
+          const hashed = await bcrypt.hash(pwd, SALT_ROUNDS);
+          await pool.query('UPDATE usuarios SET password = ? WHERE id = ?', [hashed, u.id]);
+          updated++;
+        }
+      }
+      res.json({ ok: true, message: 'Contraseñas migradas', updated });
+    } catch (error) {
+      res.status(500).json({ ok: false, message: 'Error al migrar contraseñas', error: error.message });
     }
   });
 

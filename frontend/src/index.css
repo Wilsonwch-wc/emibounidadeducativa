@@ -88,3 +88,9 @@ button:focus-visible {
 .mobile-submenu-item:hover {
   background-color: #e9ecef !important;
 }
+
+/* ---- Sidebar perfil responsive ---- */
+.sidebar .sidebar-content .user-card { display: flex; }
+.sidebar_minimize .sidebar .sidebar-content .user-card { display: none; }
+/* Al pasar el mouse en modo minimizado, mostrar tarjeta */
+.sidebar_minimize_hover .sidebar .sidebar-content .user-card { display: flex !important; }

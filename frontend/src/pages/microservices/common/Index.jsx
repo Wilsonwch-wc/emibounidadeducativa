@@ -5,7 +5,7 @@ import '../../../assets/css/kaiadmin.min.css';
 import '../../../assets/css/demo.css';
 // Reemplazado logo de imagen por texto
 import '@fortawesome/fontawesome-free/css/all.min.css';
-import { BrowserRouter as Router, Routes, Route, Link, useNavigate, Navigate } from 'react-router-dom';
+import { Routes, Route, Link, useNavigate, Navigate } from 'react-router-dom';
 import Usuarios from '../academia/Usuarios';
 import ListaInscriptos from '../inscripciones/ListaInscriptos';
 import CerrarSesion from './CerrarSesion';
@@ -29,6 +29,9 @@ import Dashboard from './Dashboard';
 import ModoDispositivo from '../../../components/modoDispositivo';
 
 import DashboardDirector from './DashboardDirector';
+import DashboardSecretaria from './DashboardSecretaria';
+import DashboardCajero from './DashboardCajero';
+import ConfigUsuario from './ConfigUsuario';
 
 // Componente wrapper que usa useNavigate dentro del Router
 function IndexContent({ onLogout, user }) {
@@ -45,10 +48,16 @@ function IndexContent({ onLogout, user }) {
   const [gestionInscripcionesOpen, setGestionInscripcionesOpen] = useState(false);
   const navigate = useNavigate();
   
-  // Redireccionar directores a su dashboard específico
+  // Redireccionar por rol a su dashboard específico al entrar a la raíz
   useEffect(() => {
-    if (user.rol === 'Director' && window.location.hash === '#/') {
-      navigate('/dashboard-director');
+    if (window.location.hash === '#/') {
+      if (user.rol === 'Director') {
+        navigate('/dashboard-director');
+      } else if (user.rol === 'Secretaria') {
+        navigate('/dashboard-secretaria');
+      } else if (user.rol === 'Cajero') {
+        navigate('/dashboard-cajero');
+      }
     }
   }, [user.rol, navigate]);
 
@@ -215,9 +224,6 @@ function IndexContent({ onLogout, user }) {
         <div className="sidebar d-none d-lg-block" data-background-color="dark">
           <div className="sidebar-logo">
             <div className="logo-header" data-background-color="dark">
-              <a href="#" className="logo d-flex align-items-center text-decoration-none">
-                <span className="navbar-brand mb-0 fw-bold text-white" style={{fontSize: '18px'}}>System</span>
-              </a>
               <div className="nav-toggle">
                 <button className="btn btn-toggle toggle-sidebar">
                   <i className="gg-menu-right"></i>
@@ -232,14 +238,69 @@ function IndexContent({ onLogout, user }) {
           <div className="sidebar-wrapper scrollbar scrollbar-inner">
             <div className="sidebar-content">
 
+              {/* Tarjeta de perfil: ubicada dentro del contenido del sidebar, encima del menú */}
+              <div className="px-3">
+                <div
+                  className="user-card d-flex flex-column align-items-center text-white"
+                  style={{
+                    backgroundColor: 'rgba(255,255,255,0.06)',
+                    border: '1px solid rgba(255,255,255,0.15)',
+                    borderRadius: '14px',
+                    padding: '14px 12px',
+                    marginBottom: '16px'
+                  }}
+                >
+                  <div
+                    className="rounded-circle d-flex align-items-center justify-content-center"
+                    style={{
+                      width: 56,
+                      height: 56,
+                      backgroundColor: 'rgba(255,255,255,0.12)',
+                      border: '2px solid rgba(255,255,255,0.2)'
+                    }}
+                    aria-label="avatar"
+                  >
+                    <i className="fas fa-user" style={{ fontSize: '22px', color: '#fff' }}></i>
+                  </div>
+                  <div className="mt-2 text-center" style={{ maxWidth: '220px' }}>
+                    <div className="text-white-50" style={{ fontSize: '12px' }}>Hola,</div>
+                    <div
+                      className="fw-semibold text-truncate"
+                      title={user?.nombreCompleto || user?.nombre || 'Usuario'}
+                      style={{ fontSize: '15px' }}
+                    >
+                      {user?.nombreCompleto || user?.nombre || 'Usuario'}
+                    </div>
+                    <div
+                      className="text-truncate"
+                      title={user?.rol || ''}
+                      style={{
+                        fontSize: '12px',
+                        color: 'rgba(255,255,255,0.9)',
+                        marginTop: '6px',
+                        border: '1px solid rgba(255,255,255,0.2)',
+                        borderRadius: '999px',
+                        padding: '4px 10px',
+                        display: 'inline-block',
+                        backgroundColor: 'rgba(255,255,255,0.08)'
+                      }}
+                    >
+                      {user?.rol || ''}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               
               <ul className="nav nav-secondary">
-                <li className="nav-item active">
-                  <Link to="/" className="nav-link">
-                    <i className="fas fa-home"></i>
-                    <p>Dashboard</p>
-                  </Link>
-                </li>
+                {user.rol === 'Administrador' && (
+                  <li className="nav-item active">
+                    <Link to="/" className="nav-link">
+                      <i className="fas fa-home"></i>
+                      <p>Panel Principal</p>
+                    </Link>
+                  </li>
+                )}
                 <li className="nav-section">
                   <span className="sidebar-mini-icon">
                     <i className="fa fa-ellipsis-h"></i>
@@ -399,11 +460,6 @@ function IndexContent({ onLogout, user }) {
                             </Link>
                           </li>
                           <li>
-                            <Link to="/compromiso">
-                              <span className="sub-item">Compromiso Económico</span>
-                            </Link>
-                          </li>
-                          <li>
                             <Link to="/reportes">
                               <span className="sub-item">Reportes</span>
                             </Link>
@@ -440,10 +496,89 @@ function IndexContent({ onLogout, user }) {
                               <span className="sub-item">Academia</span>
                             </Link>
                           </li>
+                          <li>
+                            <Link to="/servicios">
+                              <span className="sub-item">Servicios</span>
+                            </Link>
+                          </li>
                         </ul>
                       </div>
                     </li>
 
+                    <li className="nav-item">
+                      <Link to="/cerrar-sesion" className="nav-link" onClick={e => { e.preventDefault(); if (onLogout) onLogout(); }}>
+                        <i className="fas fa-sign-out-alt"></i>
+                        <p>Cerrar Sesión</p>
+                      </Link>
+                    </li>
+                  </>
+                )}
+
+                {/* Menú específico para secretarias */}
+                {user.rol === 'Secretaria' && (
+                  <>
+                    <li className="nav-item">
+                      <Link to="/dashboard-secretaria" className="nav-link">
+                        <i className="fas fa-user-secret"></i>
+                        <p>Panel de Secretaría</p>
+                      </Link>
+                    </li>
+                    {/* Accesos de Secretaría a Gestión de Inscripciones */}
+                    <li className="nav-item">
+                      <Link to="/estudiantes" className="nav-link">
+                        <i className="fas fa-list"></i>
+                        <p>Estudiantes</p>
+                      </Link>
+                    </li>
+                    <li className="nav-item">
+                      <Link to="/adquisicion-servicios" className="nav-link">
+                        <i className="fas fa-shopping-cart"></i>
+                        <p>Adquisición de Servicios</p>
+                      </Link>
+                    </li>
+                    <li className="nav-item">
+                      <Link to="/reportes" className="nav-link">
+                        <i className="fas fa-chart-line"></i>
+                        <p>Reportes</p>
+                      </Link>
+                    </li>
+                    <li className="nav-item">
+                      <Link to="/cerrar-sesion" className="nav-link" onClick={e => { e.preventDefault(); if (onLogout) onLogout(); }}>
+                        <i className="fas fa-sign-out-alt"></i>
+                        <p>Cerrar Sesión</p>
+                      </Link>
+                    </li>
+                  </>
+                )}
+
+                {/* Menú específico para cajeros */}
+                {user.rol === 'Cajero' && (
+                  <>
+                    <li className="nav-item">
+                      <Link to="/dashboard-cajero" className="nav-link">
+                        <i className="fas fa-cash-register"></i>
+                        <p>Panel de Caja</p>
+                      </Link>
+                    </li>
+                    {/* Accesos de Cajero a Inscripciones */}
+                    <li className="nav-item">
+                      <Link to="/compromiso" className="nav-link">
+                        <i className="fas fa-file-contract"></i>
+                        <p>Compromiso Económico</p>
+                      </Link>
+                    </li>
+                    <li className="nav-item">
+                      <Link to="/ingresos-academicos" className="nav-link">
+                        <i className="fas fa-university"></i>
+                        <p>Ingresos Académicos</p>
+                      </Link>
+                    </li>
+                    <li className="nav-item">
+                      <Link to="/reportes" className="nav-link">
+                        <i className="fas fa-chart-line"></i>
+                        <p>Reportes</p>
+                      </Link>
+                    </li>
                     <li className="nav-item">
                       <Link to="/cerrar-sesion" className="nav-link" onClick={e => { e.preventDefault(); if (onLogout) onLogout(); }}>
                         <i className="fas fa-sign-out-alt"></i>
@@ -477,6 +612,13 @@ function IndexContent({ onLogout, user }) {
                   </>
                 )}
               </ul>
+              {/* Enlace común a Configuración para todos los roles */}
+              <div className="mt-3 px-3">
+                <Link to="/configuracion" className="btn btn-outline-light w-100">
+                  <i className="fas fa-user-cog me-2"></i>
+                  Configuración
+                </Link>
+              </div>
             </div>
           </div>
         </div>
@@ -502,11 +644,7 @@ function IndexContent({ onLogout, user }) {
             <Routes>
               {/* Ruta principal con dashboards específicos por rol */}
               <Route path="/" element={
-                user.rol === 'Tienda' ? (
-                  <Dashboard />
-                ) : user.rol === 'Director' ? (
-                  <DashboardDirector />
-                ) : (
+                user.rol === 'Administrador' ? (
                   // Dashboard para administradores
                   <div className="row">
                     <div className="col-12">
@@ -748,6 +886,16 @@ function IndexContent({ onLogout, user }) {
                       </div>
                     </div>
                   </div>
+                ) : user.rol === 'Director' ? (
+                  <DashboardDirector />
+                ) : user.rol === 'Secretaria' ? (
+                  <DashboardSecretaria />
+                ) : user.rol === 'Cajero' ? (
+                  <DashboardCajero />
+                ) : user.rol === 'Tienda' ? (
+                  <Dashboard />
+                ) : (
+                  <Navigate to="/" />
                 )
               } />
               {(user.rol === 'Administrador' || user.rol === 'Director') && (
@@ -756,7 +904,6 @@ function IndexContent({ onLogout, user }) {
                   <Route path="/estudiantes" element={<ListaInscriptos />} />
                   <Route path="/estudiantes" element={<Estudiantes />} />
                   <Route path="/becas" element={<Becas />} />
-                  <Route path="/compromiso" element={<Compromiso />} />
                   <Route path="/academia" element={<Academia />} />
                   <Route path="/servicios" element={<ServiciosAdmin />} />
                   <Route path="/adquisicion-servicios" element={<AdquisicionServicios />} />
@@ -775,7 +922,27 @@ function IndexContent({ onLogout, user }) {
               {user.rol === 'Director' && (
                 <>
                   <Route path="/dashboard-director" element={<DashboardDirector />} />
+                  <Route path="/ingresos-academicos" element={<IngresosAcademicos />} />
+                  <Route path="/reportes" element={<Reportes />} />
 
+                </>
+              )}
+              {/* Rutas específicas para secretarias */}
+              {user.rol === 'Secretaria' && (
+                <>
+                  <Route path="/dashboard-secretaria" element={<DashboardSecretaria />} />
+                  <Route path="/estudiantes" element={<ListaInscriptos />} />
+                  <Route path="/adquisicion-servicios" element={<AdquisicionServicios />} />
+                  <Route path="/reportes" element={<Reportes />} />
+                </>
+              )}
+              {/* Rutas específicas para cajeros */}
+              {user.rol === 'Cajero' && (
+                <>
+                  <Route path="/dashboard-cajero" element={<DashboardCajero />} />
+                  <Route path="/compromiso" element={<Compromiso />} />
+                  <Route path="/ingresos-academicos" element={<IngresosAcademicos />} />
+                  <Route path="/reportes" element={<Reportes />} />
                 </>
               )}
               {/* Rutas específicas para administradores */}
@@ -783,11 +950,14 @@ function IndexContent({ onLogout, user }) {
                 <>
                   <Route path="/reportes" element={<Reportes />} />
                   <Route path="/ingresos-academicos" element={<IngresosAcademicos />} />
+                  <Route path="/compromiso" element={<Compromiso />} />
 
                 </>
               )}
 
               <Route path="/cerrar-sesion" element={<CerrarSesion />} />
+              {/* Configuración disponible para cualquier rol */}
+              <Route path="/configuracion" element={<ConfigUsuario />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </div>
@@ -813,11 +983,7 @@ function IndexContent({ onLogout, user }) {
 
 // Función Index principal que envuelve todo en Router
 function Index({ onLogout, user }) {
-  return (
-    <Router>
-      <IndexContent onLogout={onLogout} user={user} />
-    </Router>
-  );
+  return <IndexContent onLogout={onLogout} user={user} />;
 }
 
 export default Index;

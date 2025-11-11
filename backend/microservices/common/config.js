@@ -3,9 +3,9 @@ const mysql = require('mysql2');
 
 // Fallbacks para producción si no existe .env
 const DB_HOST = process.env.DB_HOST || 'localhost';
-const DB_USER = process.env.DB_USER || 'iasit25_adminsinai25';
-const DB_PASSWORD = process.env.DB_PASSWORD || 'wchencsist25Cb';
-const DB_NAME = process.env.DB_NAME || 'iasit25_unidadsinaimonte';
+const DB_USER = process.env.DB_USER || 'root';
+const DB_PASSWORD = process.env.DB_PASSWORD || 'root';
+const DB_NAME = process.env.DB_NAME || 'unidad_educativa';
 const DB_PORT = process.env.DB_PORT || 3306;
 
 const pool = mysql.createPool({

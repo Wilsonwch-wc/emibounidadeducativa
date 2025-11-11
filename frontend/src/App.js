@@ -18,6 +18,8 @@ import Tienda from './pages/microservices/productos/Tienda';
 import Academia from './pages/microservices/academia/Academia';
 import ServiciosAdmin from './pages/microservices/academia/ServiciosAdmin';
 import AdquisicionServicios from './pages/microservices/inscripciones/AdquisicionServicios';
+import RecuperarPassword from './pages/microservices/common/RecuperarPassword';
+import RestablecerPassword from './pages/microservices/common/RestablecerPassword';
 
 import DashboardDirector from './pages/microservices/common/DashboardDirector';
 import Layout from './components/Layout';
@@ -62,6 +64,24 @@ function App() {
           element={
             <PublicRoute>
               <Login />
+            </PublicRoute>
+          } 
+        />
+
+        {/* Rutas públicas - Recuperación y Restablecimiento de contraseña */}
+        <Route 
+          path="/recuperar-password" 
+          element={
+            <PublicRoute>
+              <RecuperarPassword />
+            </PublicRoute>
+          } 
+        />
+        <Route 
+          path="/restablecer-password" 
+          element={
+            <PublicRoute>
+              <RestablecerPassword />
             </PublicRoute>
           } 
         />

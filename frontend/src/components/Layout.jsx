@@ -53,7 +53,7 @@ function Layout() {
               <li className="nav-item">
                 <Link to="/" className="nav-link">
                   <i className="fas fa-home"></i>
-                  <p>Dashboard</p>
+                  <p>Panel Principal</p>
                 </Link>
               </li>
 
@@ -262,7 +262,7 @@ function Layout() {
                     </div>
                     <span className="profile-username">
                       <span className="op-7">Hola,</span>
-                      <span className="fw-bold">{userInfo?.nombre || 'Usuario'}</span>
+                      <span className="fw-bold">{userInfo?.nombre_completo || userInfo?.nombre || 'Usuario'}</span>
                     </span>
                   </a>
                   <ul className="dropdown-menu dropdown-user animated fadeIn">
@@ -277,8 +277,8 @@ function Layout() {
                             />
                           </div>
                           <div className="u-text">
-                            <h4>{userInfo?.nombre}</h4>
-                            <p className="text-muted">{userInfo?.email}</p>
+                            <h4>{userInfo?.nombre_completo || userInfo?.nombre || 'Usuario'}</h4>
+                            <p className="text-muted">{userInfo?.correo || userInfo?.email || 'Sin correo'}</p>
                             <p className="text-muted">Rol: {userInfo?.rol}</p>
                           </div>
                         </div>

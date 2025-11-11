@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { authService } from '../services/authService';
 import NotificationModal from '../components/NotificationModal';
 import { useNotification } from '../hooks/useNotification';
@@ -184,7 +184,7 @@ function CompraDetalle() {
               <i className="icon-arrow-right"></i>
             </li>
             <li className="nav-item">
-              <a href="#/compras-administradora">Compras</a>
+              <Link to="/compras-administradora">Compras</Link>
             </li>
             <li className="separator">
               <i className="icon-arrow-right"></i>
