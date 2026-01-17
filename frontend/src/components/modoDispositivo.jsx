@@ -1,17 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 
 const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
-  const [expandedMenus, setExpandedMenus] = useState({});
-
   if (!isOpen) return null;
-
-  // Función para manejar la expansión de menús
-  const toggleMenu = (menuKey) => {
-    setExpandedMenus(prev => ({
-      ...prev,
-      [menuKey]: !prev[menuKey]
-    }));
-  };
 
   // Definir menús según el rol del usuario
   const getMenuItems = () => {
@@ -24,65 +14,19 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
       type: 'simple'
     };
 
-    if (user?.rol === 'Tienda') {
-      return [
-        ...commonItems,
-        {
-          icon: 'fas fa-store',
-          label: 'Tienda',
-          path: 'tienda',
-          type: 'simple'
-        },
-        {
-          icon: 'fas fa-file-invoice-dollar',
-          label: 'Reporte de Ventas',
-          path: 'reporte-ventas',
-          type: 'simple'
-        }
-      ];
-    }
-
-    // Para administrador - menú completo con submenús
+    // Para administrador - menú completo sin submenús
     if (user?.rol === 'Administrador') {
       return [
         adminDashboardItem,
         ...commonItems,
-        {
-          icon: 'fas fa-graduation-cap',
-          label: 'Administración Académica',
-          type: 'dropdown',
-          key: 'admin-academica',
-          items: [
-            { icon: 'fas fa-users', label: 'Usuarios', path: 'usuarios' },
-            { icon: 'fas fa-gift', label: 'Becas', path: 'becas' },
-            { icon: 'fas fa-graduation-cap', label: 'Academia', path: 'academia' },
-            { icon: 'fas fa-cogs', label: 'Servicios', path: 'servicios' }
-          ]
-        },
-        {
-          icon: 'fas fa-clipboard-list',
-          label: 'Gestión Inscripciones',
-          type: 'dropdown',
-          key: 'gestion-inscripciones',
-          items: [
-            { icon: 'fas fa-list', label: 'Estudiantes', path: 'estudiantes' },
-            { icon: 'fas fa-file-contract', label: 'Compromiso Económico', path: 'compromiso' },
-            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' },
-            { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos' },
-            { icon: 'fas fa-shopping-cart', label: 'Adquisición de Servicios', path: 'adquisicion-servicios' }
-          ]
-        },
-        {
-          icon: 'fas fa-shopping-cart',
-          label: 'Gestión Productos',
-          type: 'dropdown',
-          key: 'gestion-productos',
-          items: [
-            { icon: 'fas fa-warehouse', label: 'Almacén', path: 'almacenes' },
-            { icon: 'fas fa-boxes', label: 'Productos', path: 'productos' },
-            { icon: 'fas fa-money-bill-wave', label: 'Movimientos Gastos', path: 'movimientos-gastos' }
-          ]
-        }
+        { icon: 'fas fa-users', label: 'Usuarios', path: 'usuarios', type: 'simple' },
+        // Separador GESTIÓN INSCRIPCIÓN
+        { type: 'separator', label: 'GESTIÓN INSCRIPCIÓN' },
+        { icon: 'fas fa-user-graduate', label: 'Estudiantes', path: 'estudiantes', type: 'simple' },
+        // Separador CONTROL DE PAGO
+        { type: 'separator', label: 'CONTROL DE PAGO' },
+        { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes', type: 'simple' },
+        { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos', type: 'simple' }
       ];
     }
 
@@ -90,23 +34,11 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
     if (user?.rol === 'Secretaria') {
       return [
         ...commonItems,
-        {
-          icon: 'fas fa-user-secret',
-          label: 'Panel de Secretaría',
-          path: 'dashboard-secretaria',
-          type: 'simple'
-        },
-        {
-          icon: 'fas fa-clipboard-list',
-          label: 'Gestión Inscripciones',
-          type: 'dropdown',
-          key: 'gestion-inscripciones-secretaria',
-          items: [
-            { icon: 'fas fa-list', label: 'Estudiantes', path: 'estudiantes' },
-            { icon: 'fas fa-shopping-cart', label: 'Adquisición de Servicios', path: 'adquisicion-servicios' },
-            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' }
-          ]
-        }
+        // Separador GESTIÓN INSCRIPCIÓN
+        { type: 'separator', label: 'GESTIÓN INSCRIPCIÓN' },
+        { icon: 'fas fa-user-graduate', label: 'Estudiantes', path: 'estudiantes', type: 'simple' },
+        { icon: 'fas fa-chart-bar', label: 'Reportes Inscripción', path: 'reportes-inscripcion', type: 'simple' },
+        { icon: 'fas fa-hands-helping', label: 'Apoyo Escolar', path: 'adquisicion-servicios', type: 'simple' }
       ];
     }
 
@@ -120,28 +52,18 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
           path: 'dashboard-director',
           type: 'simple'
         },
-        {
-          icon: 'fas fa-clipboard-list',
-          label: 'Gestión Inscripciones',
-          type: 'dropdown',
-          key: 'gestion-inscripciones-director',
-          items: [
-            { icon: 'fas fa-list', label: 'Estudiantes', path: 'estudiantes' },
-            { icon: 'fas fa-file-contract', label: 'Compromiso Económico', path: 'compromiso' },
-            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' },
-            { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos' }
-          ]
-        },
-        {
-          icon: 'fas fa-graduation-cap',
-          label: 'Administración Académica',
-          type: 'dropdown',
-          key: 'admin-academica-director',
-          items: [
-            { icon: 'fas fa-gift', label: 'Becas', path: 'becas' },
-            { icon: 'fas fa-graduation-cap', label: 'Academia', path: 'academia' }
-          ]
-        }
+        // Separador ACADEMIA
+        { type: 'separator', label: 'ACADEMIA' },
+        { icon: 'fas fa-gift', label: 'Becas', path: 'becas', type: 'simple' },
+        { icon: 'fas fa-book', label: 'Academia', path: 'academia', type: 'simple' },
+        { icon: 'fas fa-cogs', label: 'Servicios', path: 'servicios', type: 'simple' },
+        // Separador GESTIÓN INSCRIPCIÓN
+        { type: 'separator', label: 'GESTIÓN INSCRIPCIÓN' },
+        { icon: 'fas fa-chart-bar', label: 'Reportes Inscripción', path: 'reportes-inscripcion', type: 'simple' },
+        // Separador CONTROL DE PAGO
+        { type: 'separator', label: 'CONTROL DE PAGO' },
+        { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes', type: 'simple' },
+        { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos', type: 'simple' }
       ];
     }
 
@@ -155,17 +77,12 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
           path: 'dashboard-cajero',
           type: 'simple'
         },
-        {
-          icon: 'fas fa-clipboard-list',
-          label: 'Gestión Inscripciones',
-          type: 'dropdown',
-          key: 'gestion-inscripciones-cajero',
-          items: [
-            { icon: 'fas fa-file-contract', label: 'Compromiso Económico', path: 'compromiso' },
-            { icon: 'fas fa-university', label: 'Ingresos Académicos', path: 'ingresos-academicos' },
-            { icon: 'fas fa-chart-line', label: 'Reportes', path: 'reportes' }
-          ]
-        }
+        // Separador GESTIÓN INSCRIPCIÓN
+        { type: 'separator', label: 'GESTIÓN INSCRIPCIÓN' },
+        { icon: 'fas fa-hands-helping', label: 'Apoyo Escolar', path: 'adquisicion-servicios', type: 'simple' },
+        // Separador CONTROL DE PAGO
+        { type: 'separator', label: 'CONTROL DE PAGO' },
+        { icon: 'fas fa-file-contract', label: 'Compromiso Económico', path: 'compromiso', type: 'simple' }
       ];
     }
 
@@ -232,7 +149,19 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
               <div className="list-group list-group-flush">
                 {menuItems.map((item, index) => (
                   <div key={index}>
-                    {item.type === 'simple' ? (
+                    {item.type === 'separator' ? (
+                      <div 
+                        className="px-4 py-2 text-uppercase fw-bold" 
+                        style={{ 
+                          fontSize: '11px',
+                          color: '#6c757d',
+                          backgroundColor: '#f8f9fa',
+                          borderBottom: '1px solid #dee2e6'
+                        }}
+                      >
+                        {item.label}
+                      </div>
+                    ) : item.type === 'simple' ? (
                       <button
                         className="list-group-item list-group-item-action border-0 py-3 px-4 mobile-menu-item"
                         onClick={() => handleItemClick(item.path)}
@@ -246,46 +175,7 @@ const ModoDispositivo = ({ isOpen, onClose, onNavigate, onLogout, user }) => {
                           <span className="fw-medium">{item.label}</span>
                         </div>
                       </button>
-                    ) : (
-                      <div>
-                        <button
-                          className="list-group-item list-group-item-action border-0 py-3 px-4 d-flex align-items-center justify-content-between mobile-menu-item"
-                          onClick={() => toggleMenu(item.key)}
-                          style={{ 
-                            borderBottom: '1px solid #f8f9fa',
-                            transition: 'all 0.2s ease'
-                          }}
-                        >
-                          <div className="d-flex align-items-center">
-                            <i className={`${item.icon} text-primary me-3`} style={{ width: '20px' }}></i>
-                            <span className="fw-medium">{item.label}</span>
-                          </div>
-                          <i className={`fas fa-chevron-${expandedMenus[item.key] ? 'up' : 'down'} text-muted`}></i>
-                        </button>
-                        
-                        {expandedMenus[item.key] && (
-                          <div className="bg-light">
-                            {item.items.map((subItem, subIndex) => (
-                              <button
-                                key={subIndex}
-                                className="list-group-item list-group-item-action border-0 py-2 px-5 mobile-submenu-item"
-                                onClick={() => handleItemClick(subItem.path)}
-                                style={{ 
-                                  borderBottom: '1px solid #e9ecef',
-                                  transition: 'all 0.2s ease',
-                                  backgroundColor: '#f8f9fa'
-                                }}
-                              >
-                                <div className="d-flex align-items-center">
-                                  <i className={`${subItem.icon} text-secondary me-3`} style={{ width: '20px', fontSize: '14px' }}></i>
-                                  <span className="text-muted">{subItem.label}</span>
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    ) : null}
                   </div>
                 ))}
               </div>

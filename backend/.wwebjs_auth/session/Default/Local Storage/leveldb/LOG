@@ -1,1 +1,9 @@
-2025/11/11-11:23:25.853 1020 Reusing MANIFEST C:\Users\wilson\Desktop\UnidadEducativa\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/MANIFEST-000001
+2026/01/15-09:46:25.942 484c Creating DB C:\Users\wilson\Desktop\UnidadEducativaEMI\backend\.wwebjs_auth\session\Default\Local Storage\leveldb since it was missing.
+2026/01/15-09:46:25.986 484c Reusing MANIFEST C:\Users\wilson\Desktop\UnidadEducativaEMI\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/MANIFEST-000001
+2026/01/15-09:46:25.987 484c Recovering log #16
+2026/01/15-09:46:25.988 484c Reusing old log C:\Users\wilson\Desktop\UnidadEducativaEMI\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/000016.log 
+2026/01/15-09:46:25.988 484c Delete type=2 #5
+2026/01/15-09:46:25.989 484c Delete type=2 #8
+2026/01/15-09:46:25.989 484c Delete type=2 #11
+2026/01/15-09:46:25.989 484c Delete type=2 #14
+2026/01/15-09:46:25.989 484c Delete type=2 #17

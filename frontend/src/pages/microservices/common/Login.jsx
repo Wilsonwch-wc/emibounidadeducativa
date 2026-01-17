@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import '../../../assets/css/bootstrap.min.css';
 import '../../../assets/css/plugins.min.css';
 import '../../../assets/css/kaiadmin.min.css';
@@ -6,6 +6,8 @@ import '../../../assets/css/demo.css';
 import '@fortawesome/fontawesome-free/css/all.min.css';
 import AuthService from '../../../services/authService';
 import { Link } from 'react-router-dom';
+import { checkAllServices } from '../../../config/apiConfig';
+import InstallPWAButton from '../../../components/InstallPWAButton';
 
 function Login({ onLogin }) {
   const [formData, setFormData] = useState({
@@ -16,6 +18,8 @@ function Login({ onLogin }) {
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [servicesStatus, setServicesStatus] = useState({ principal: null, cajas: null });
+  const [checkingServices, setCheckingServices] = useState(true);
 
   const handleChange = (e) => {
     setFormData({
@@ -31,24 +35,51 @@ function Login({ onLogin }) {
     setError('');
 
     try {
+      // Primero intentar login (el servicio intentará ambos backends)
       const result = await AuthService.login(formData);
 
       if (result.ok) {
+        const userRole = result.user.rol;
+        
+        // Después del login exitoso, verificar servicios para mostrar estado
+        const services = await checkAllServices();
+        setServicesStatus(services);
+        
+        // Validar disponibilidad de servicios según el rol
+        if (userRole === 'Cajero' && !services.cajas) {
+          setError('POR EL MOMENTO NO ESTÁ EN SERVICIO CAJAS ESTÁ EN MANTENIMIENTO');
+          setSuccess(false);
+          setLoading(false);
+          // Limpiar autenticación si el servicio no está disponible
+          AuthService.clearAuth();
+          return;
+        }
+
+        if ((userRole === 'Administrador' || userRole === 'Director' || userRole === 'Secretaria') && !services.principal) {
+          setError('POR EL MOMENTO NO ESTÁ EN SERVICIO ADMINISTRACIÓN ESTÁ EN MANTENIMIENTO');
+          setSuccess(false);
+          setLoading(false);
+          // Limpiar autenticación si el servicio no está disponible
+          AuthService.clearAuth();
+          return;
+        }
+
         // Validar el rol aquí
-        if (result.user.rol === 'Administrador' || result.user.rol === 'Director' || result.user.rol === 'Secretaria' || result.user.rol === 'Tienda' || result.user.rol === 'Cajero') {
+        if (userRole === 'Administrador' || userRole === 'Director' || userRole === 'Secretaria' || userRole === 'Cajero') {
           setSuccess(true);
           setTimeout(() => {
             if (onLogin) onLogin(result.user);
           }, 1000);
         } else {
-          setError('Acceso denegado. Solo administradores, directores, secretarias, cajeros y personal de tienda pueden acceder al sistema.');
+          setError('Acceso denegado. Solo administradores, directores, secretarias y cajeros pueden acceder al sistema.');
           setSuccess(false);
         }
       } else {
         setError(result.message || 'Error en la autenticación');
         setSuccess(false);
       }
-    } catch {
+    } catch (error) {
+      console.error('Error en handleSubmit:', error);
       setError('Error de conexión. Verifica que el servidor esté funcionando.');
       setSuccess(false);
     } finally {
@@ -59,6 +90,21 @@ function Login({ onLogin }) {
   const togglePasswordVisibility = () => {
     setShowPassword(!showPassword);
   };
+
+  // Verificar disponibilidad de servicios al cargar
+  useEffect(() => {
+    const checkServices = async () => {
+      try {
+        const status = await checkAllServices();
+        setServicesStatus(status);
+      } catch (error) {
+        setServicesStatus({ principal: false, cajas: false });
+      } finally {
+        setCheckingServices(false);
+      }
+    };
+    checkServices();
+  }, []);
 
   return (
     <div style={{
@@ -205,6 +251,22 @@ function Login({ onLogin }) {
                     </div>
                   </div>
 
+                  {/* Estado de servicios */}
+                  {!checkingServices && (
+                    <div className="mb-3">
+                      <div className="d-flex justify-content-between align-items-center small text-muted">
+                        <span>
+                          <i className={`fas fa-circle me-1 ${servicesStatus.principal ? 'text-success' : 'text-danger'}`}></i>
+                          Administración
+                        </span>
+                        <span>
+                          <i className={`fas fa-circle me-1 ${servicesStatus.cajas ? 'text-success' : 'text-danger'}`}></i>
+                          Cajas
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Mensajes de error y éxito */}
                   {error && (
                     <div 
@@ -297,6 +359,9 @@ function Login({ onLogin }) {
           </div>
         </div>
       </div>
+      
+      {/* Botón de instalación PWA */}
+      <InstallPWAButton />
     </div>
   );
 }

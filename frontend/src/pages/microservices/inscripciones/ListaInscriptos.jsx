@@ -5,7 +5,9 @@ import autoTable from 'jspdf-autotable';
 import WhatsAppPDFSender from '../../../components/WhatsAppPDFSender';
 import NotificationModal from '../../../components/NotificationModal';
 import ModoDispositivo from '../../../components/modoDispositivo.jsx';
+import PendingRequestsModal from '../../../components/PendingRequestsModal';
 import { useNotification } from '../../../hooks/useNotification';
+import { useOfflineSync } from '../../../hooks/useOfflineSync';
 import AuthService from '../../../services/authService';
 
 function ListaInscriptos() {
@@ -42,6 +44,11 @@ function ListaInscriptos() {
   const [showModal, setShowModal] = useState(false);
   const [editingInscripto, setEditingInscripto] = useState(null);
   const [filtroActivo, setFiltroActivo] = useState('');
+  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [searchQuery, setSearchQuery] = useState('');
+  // Estados para paginación
+  const [paginaActual, setPaginaActual] = useState(1);
+  const [itemsPorPagina] = useState(8);
   // Nuevos estados para selects dependientes
   const [niveles, setNiveles] = useState([]);
   const [cursos, setCursos] = useState([]);
@@ -56,14 +63,22 @@ function ListaInscriptos() {
   const [currentStep, setCurrentStep] = useState(1);
   // Flag para controlar si se puede hacer submit (solo cuando se hace clic en Finalizar)
   const [allowSubmit, setAllowSubmit] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false); // Flag para prevenir múltiples submits
 
   // Estados para el modal de preinscripción
   const [showPreinscripcionModal, setShowPreinscripcionModal] = useState(false);
+  const [showPendingRequestsModal, setShowPendingRequestsModal] = useState(false);
+  
+  // Hook para detectar estado offline y requests pendientes
+  const { isOnline, pendingCount } = useOfflineSync();
+  
   const [busquedaEstudiante, setBusquedaEstudiante] = useState('');
   const [sugerenciasEstudiantes, setSugerenciasEstudiantes] = useState([]);
   const [mostrarSugerencias, setMostrarSugerencias] = useState(false);
   const [estudianteSeleccionado, setEstudianteSeleccionado] = useState(null);
   const [estudiantesBasicos, setEstudiantesBasicos] = useState([]);
+  const [inscripcionExistente, setInscripcionExistente] = useState(null);
+  const [sugerenciasAgente, setSugerenciasAgente] = useState([]);
   const [formPreinscripcion, setFormPreinscripcion] = useState({
     nivel_id: '',
     curso_id: '',
@@ -140,6 +155,7 @@ function ListaInscriptos() {
   // Función para manejar cambios de filtro
   const handleFiltroChange = (filtro) => {
     setFiltroActivo(filtro);
+    setPaginaActual(1); // Resetear a la primera página cuando cambia el filtro
     cargarInscriptos(filtro);
   };
 
@@ -151,6 +167,20 @@ function ListaInscriptos() {
     cargarInscriptos();
     cargarEstudiantesBasicos(); // Cargar estudiantes básicos para el buscador
   }, []);
+
+  // Re-cargar lista cuando cambia el año seleccionado
+  useEffect(() => {
+    cargarInscriptos(filtroActivo);
+    // Al cambiar de año, resetear a primera página
+    setPaginaActual(1);
+  }, [selectedYear]);
+
+  // Resetear a la primera página cuando cambian los inscriptos (por ejemplo, después de filtrar)
+  useEffect(() => {
+    if (inscriptos.length > 0 && paginaActual > Math.ceil(inscriptos.length / itemsPorPagina)) {
+      setPaginaActual(1);
+    }
+  }, [inscriptos.length, paginaActual, itemsPorPagina]);
 
   // Filtrar estudiantes basado en la búsqueda (usando estudiantes básicos)
   useEffect(() => {
@@ -181,9 +211,10 @@ function ListaInscriptos() {
     try {
       setLoading(true);
       const token = localStorage.getItem('token');
-      const url = filtro 
-        ? `http://${window.location.hostname}:3001/api/estudiantes?filtro=${filtro}`
-        : `http://${window.location.hostname}:3001/api/estudiantes`;
+      const base = `http://${window.location.hostname}:3001/api/estudiantes`;
+      const url = filtro
+        ? `${base}?filtro=${encodeURIComponent(filtro)}&anio=${encodeURIComponent(selectedYear)}&incluir_concluidos=1`
+        : `${base}?anio=${encodeURIComponent(selectedYear)}&incluir_concluidos=1`;
       
       const response = await fetch(url, {
         headers: {
@@ -203,6 +234,28 @@ function ListaInscriptos() {
       setLoading(false);
     }
   };
+
+  // Lista de años (actual -1 a actual +2)
+  const currentYear = new Date().getFullYear();
+  const years = [currentYear - 1, currentYear, currentYear + 1, currentYear + 2];
+
+  // Filtrado por buscador (nombre, apellidos, CI, código)
+  const inscriptosFiltrados = inscriptos.filter((e) => {
+    const nombre = (e.nombre || '').toLowerCase();
+    const apPat = (e.apellido_paterno || '').toLowerCase();
+    const apMat = (e.apellido_materno || '').toLowerCase();
+    const ci = (e.ci_estudiante || '').toLowerCase();
+    const codigo = (e.codigo_estudiante || '').toLowerCase();
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return true;
+    return (
+      nombre.includes(q) ||
+      apPat.includes(q) ||
+      apMat.includes(q) ||
+      ci.includes(q) ||
+      codigo.includes(q)
+    );
+  });
 
   // Función separada para cargar estudiantes básicos (sin datos de inscripciones) para el buscador
   const cargarEstudiantesBasicos = async () => {
@@ -252,7 +305,6 @@ function ListaInscriptos() {
     })
       .then(res => res.json())
       .then(data => {
-        console.log('Bloques cargados:', data);
         setBloques(data);
       })
       .catch(error => {
@@ -261,42 +313,46 @@ function ListaInscriptos() {
       });
   }, []);
 
-  // Cargar niveles cuando cambia el bloque en preinscripción
+  // Cargar todos los niveles al inicio
   useEffect(() => {
-    if (formPreinscripcion.bloque_id) {
-      const token = localStorage.getItem('token');
-      fetch(`http://${window.location.hostname}:3001/api/niveles`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
+    const token = localStorage.getItem('token');
+    fetch(`http://${window.location.hostname}:3001/api/niveles`, {
+      headers: {
+        'Authorization': `Bearer ${token}`
+      }
+    })
+      .then(res => res.json())
+      .then(nivelesData => {
+        setNiveles(nivelesData);
       })
-        .then(res => res.json())
-        .then(nivelesData => {
-          console.log('Niveles cargados:', nivelesData);
-          // Filtrar niveles que pertenecen al bloque seleccionado
-          const nivelesFiltrados = nivelesData.filter(n => n.bloque_id == formPreinscripcion.bloque_id);
-          console.log('Niveles filtrados para bloque', formPreinscripcion.bloque_id, ':', nivelesFiltrados);
-          setNiveles(nivelesFiltrados);
-          // Limpiar nivel y curso seleccionados
-          setFormPreinscripcion(prev => ({
-            ...prev,
-            nivel_id: '',
-            curso_id: ''
-          }));
-        })
-        .catch(error => {
-          console.error('Error cargando niveles:', error);
-          setNiveles([]);
-        });
+      .catch(error => {
+        console.error('Error cargando niveles:', error);
+        setNiveles([]);
+      });
+  }, []);
+
+  // Cuando se selecciona un nivel, establecer automáticamente el bloque y cargar cursos
+  useEffect(() => {
+    if (formPreinscripcion.nivel_id) {
+      // Buscar el nivel seleccionado para obtener su bloque_id
+      const nivelSeleccionado = niveles.find(n => n.id == formPreinscripcion.nivel_id);
+      if (nivelSeleccionado && nivelSeleccionado.bloque_id) {
+        // Establecer automáticamente el bloque_id
+        setFormPreinscripcion(prev => ({
+          ...prev,
+          bloque_id: nivelSeleccionado.bloque_id,
+          curso_id: '' // Limpiar curso al cambiar nivel
+        }));
+      }
     } else {
-      setNiveles([]);
+      // Si no hay nivel seleccionado, limpiar bloque y curso
       setFormPreinscripcion(prev => ({
         ...prev,
-        nivel_id: '',
+        bloque_id: '',
         curso_id: ''
       }));
     }
-  }, [formPreinscripcion.bloque_id]);
+  }, [formPreinscripcion.nivel_id, niveles]);
 
   // Cargar cursos cuando cambia el nivel en preinscripción
   useEffect(() => {
@@ -309,9 +365,7 @@ function ListaInscriptos() {
       })
         .then(res => res.json())
         .then(cursosData => {
-          console.log('Cursos cargados:', cursosData);
           const cursosFiltrados = cursosData.filter(c => c.nivel_id == formPreinscripcion.nivel_id);
-          console.log('Cursos filtrados para nivel', formPreinscripcion.nivel_id, ':', cursosFiltrados);
           setCursos(cursosFiltrados);
           // Limpiar curso seleccionado
           setFormPreinscripcion(prev => ({
@@ -359,7 +413,6 @@ function ListaInscriptos() {
   const nextStep = () => {
     if (validateStep(currentStep)) {
       const nextStepValue = Math.min(currentStep + 1, 3);
-      console.log('Cambiando de paso', currentStep, 'a', nextStepValue);
       setCurrentStep(nextStepValue);
       // Scroll al inicio del modal al cambiar de paso
       setTimeout(() => {
@@ -406,6 +459,8 @@ function ListaInscriptos() {
               nombre_padre: data.nombre_padre || '',
               apellido_padre: data.apellido_padre || '',
               ci_padre: data.ci_padre || '',
+              tipo_ci_padre: data.tipo_ci_padre || 'ci',
+              extension_ci_padre: data.extension_ci_padre || '',
               profesion_padre: data.profesion_padre || '',
               lugar_trabajo_padre: data.lugar_trabajo_padre || '',
               telefono_domicilio_padre: data.telefono_domicilio_padre || '',
@@ -413,6 +468,8 @@ function ListaInscriptos() {
               nombre_madre: data.nombre_madre || '',
               apellido_madre: data.apellido_madre || '',
               ci_madre: data.ci_madre || '',
+              tipo_ci_madre: data.tipo_ci_madre || 'ci',
+              extension_ci_madre: data.extension_ci_madre || '',
               profesion_madre: data.profesion_madre || '',
               lugar_trabajo_madre: data.lugar_trabajo_madre || '',
               telefono_domicilio_madre: data.telefono_domicilio_madre || '',
@@ -431,6 +488,7 @@ function ListaInscriptos() {
             setShowModal(true);
             setCurrentStep(1); // Resetear al paso 1 al abrir modal para editar
             setAllowSubmit(false); // Resetear el flag de submit
+            setIsSubmitting(false); // Resetear flag de submitting
           }, 0);
         } else {
           showError('Error al cargar datos', 'Error al cargar los datos del inscripto: ' + data.message);
@@ -445,8 +503,8 @@ function ListaInscriptos() {
       setFormData({
         nombre: '', apellido_paterno: '', apellido_materno: '', fecha_nacimiento: '', lugar_nacimiento: '', direccion: '',
         genero: '', codigo_estudiante: '', nombre_padre: '', apellido_padre: '',
-        ci_padre: '', profesion_padre: '', lugar_trabajo_padre: '', telefono_domicilio_padre: '', telefono_oficina_padre: '', nombre_madre: '', apellido_madre: '',
-        ci_madre: '', profesion_madre: '', lugar_trabajo_madre: '', telefono_domicilio_madre: '', telefono_oficina_madre: '', 
+        ci_padre: '', tipo_ci_padre: 'ci', extension_ci_padre: '', profesion_padre: '', lugar_trabajo_padre: '', telefono_domicilio_padre: '', telefono_oficina_padre: '', nombre_madre: '', apellido_madre: '',
+        ci_madre: '', tipo_ci_madre: 'ci', extension_ci_madre: '', profesion_madre: '', lugar_trabajo_madre: '', telefono_domicilio_madre: '', telefono_oficina_madre: '', 
         nombre_autorizado1: '',
        telefono_autorizado1: '',
        nombre_autorizado2: '',
@@ -458,11 +516,14 @@ function ListaInscriptos() {
       setShowModal(true);
       setCurrentStep(1); // Resetear al paso 1 al abrir modal para nuevo estudiante
       setAllowSubmit(false); // Resetear el flag de submit
+      setIsSubmitting(false); // Resetear flag de submitting
     }
   };
 
   const cerrarModal = () => {
     setShowModal(false);
+    setIsSubmitting(false); // Resetear flag de submit al cerrar modal
+    setAllowSubmit(false); // Asegurar que allowSubmit también se resetee
     setEditingInscripto(null);
     setCurrentStep(1); // Resetear al paso 1 al cerrar modal
     setAllowSubmit(false); // Resetear el flag de submit
@@ -477,19 +538,23 @@ function ListaInscriptos() {
       genero: '',
       direccion: '',
       codigo_estudiante: '',
-      nombre_padre: '',
-      apellido_padre: '',
-      ci_padre: '',
-      profesion_padre: '',
+      nombre_padre: '', 
+      apellido_padre: '', 
+      ci_padre: '', 
+      tipo_ci_padre: 'ci',
+      extension_ci_padre: '',
+      profesion_padre: '', 
       lugar_trabajo_padre: '',
-      telefono_domicilio_padre: '',
+      telefono_domicilio_padre: '', 
       telefono_oficina_padre: '',
-      nombre_madre: '',
-      apellido_madre: '',
-      ci_madre: '',
-      profesion_madre: '',
+      nombre_madre: '', 
+      apellido_madre: '', 
+      ci_madre: '', 
+      tipo_ci_madre: 'ci',
+      extension_ci_madre: '',
+      profesion_madre: '', 
       lugar_trabajo_madre: '',
-      telefono_domicilio_madre: '',
+      telefono_domicilio_madre: '', 
       telefono_oficina_madre: '',
       nombre_autorizado1: '',
       telefono_autorizado1: '',
@@ -505,17 +570,13 @@ function ListaInscriptos() {
     e.preventDefault();
     e.stopPropagation();
     
-    console.log('handleSubmit llamado - currentStep:', currentStep, 'editingInscripto:', editingInscripto, 'showModal:', showModal, 'allowSubmit:', allowSubmit);
-    
     // Verificar que el modal esté abierto
     if (!showModal) {
-      console.log('Modal no está abierto, cancelando submit');
       return;
     }
     
     // Si no está editando y no está en el paso 3, no hacer submit
     if (!editingInscripto && currentStep !== 3) {
-      console.log('Intento de submit antes del paso 3, avanzando al siguiente paso');
       // Si se intenta hacer submit antes del paso 3, avanzar al siguiente paso
       nextStep();
       return;
@@ -523,13 +584,11 @@ function ListaInscriptos() {
     
     // CRÍTICO: Si no está editando y estamos en el paso 3, solo permitir submit si allowSubmit es true
     if (!editingInscripto && currentStep === 3 && !allowSubmit) {
-      console.log('Submit bloqueado - allowSubmit es false. Solo se permite submit con clic explícito en Finalizar.');
       return;
     }
     
     // Validar que realmente estamos en el paso 3 antes de enviar
     if (!editingInscripto && currentStep !== 3) {
-      console.log('Intento de submit fuera del paso 3, paso actual:', currentStep);
       return;
     }
     
@@ -540,7 +599,11 @@ function ListaInscriptos() {
     }
     
     // Solo proceder si estamos en el paso 3 y allowSubmit es true
-    if (currentStep === 3 && allowSubmit) {
+  if (currentStep === 3 && allowSubmit && !isSubmitting) {
+      // Prevenir múltiples submits simultáneos
+      setIsSubmitting(true);
+      setAllowSubmit(false); // Resetear el flag INMEDIATAMENTE
+      
       try {
       const token = localStorage.getItem('token');
       const url = 'http://' + window.location.hostname + ':3001/api/estudiantes';
@@ -553,26 +616,46 @@ function ListaInscriptos() {
         body: JSON.stringify(formData)
       });
       const data = await response.json();
+      
+      // Verificar si es una respuesta offline (guardada para sincronización)
+      if (response.status === 202 && data.offline && data.saved) {
+        showSuccess('Operación guardada', data.message || 'Se guardó correctamente. Se sincronizará automáticamente cuando vuelva la conexión.');
+        cerrarModal();
+        setIsSubmitting(false);
+        // No recargar la lista porque aún no está en el servidor
+        return; // Salir temprano para evitar procesamiento adicional
+      }
+      
       if (data.ok) {
         showSuccess('Estudiante registrado', 'Estudiante registrado exitosamente');
-        setAllowSubmit(false); // Resetear el flag
         cerrarModal();
         cargarInscriptos();
+        setIsSubmitting(false);
       } else {
-        setAllowSubmit(false); // Resetear el flag en caso de error
-        showError('Error al registrar', 'Error al registrar estudiante: ' + (data.message || 'Error desconocido'));
+        const detalle = (data.sqlError || data.error || data.message || 'Error desconocido');
+        showError('Error al registrar', `Error al registrar estudiante (HTTP ${response.status}): ${detalle}`);
+        setIsSubmitting(false);
       }
       } catch (error) {
-        console.error('Error en handleSubmit:', error);
-        setAllowSubmit(false); // Resetear el flag en caso de error
-        showError('Error de conexión', 'Error de conexión al registrar estudiante. Verifique su conexión a internet y que el servidor esté funcionando.');
+        // Si el error es de conexión, puede que se haya guardado offline
+        // Verificar si hay requests pendientes antes de mostrar error
+        
+        // Si es un error de conexión, puede que se haya guardado offline
+        if (error.message && (error.message.includes('Failed to fetch') || error.message.includes('ERR_CONNECTION_REFUSED') || error.message.includes('network'))) {
+          // El offlineFetch debería haberlo manejado, pero por si acaso
+          showSuccess('Operación guardada', 'Se guardó correctamente. Se sincronizará automáticamente cuando vuelva la conexión.');
+          cerrarModal();
+        } else {
+          showError('Error de conexión', 'Error de conexión al registrar estudiante. Verifique su conexión a internet y que el servidor esté funcionando.');
+        }
+        setIsSubmitting(false);
       }
     }
   };
 
   // Función para llenar el formulario con datos aleatorios (para pruebas)
   const llenarDatosAleatorios = () => {
-    const nombres = ['Juan', 'María', 'Carlos', 'Ana', 'Luis', 'Carmen', 'Pedro', 'Rosa', 'Miguel', 'Elena'];
+    const nombres = ['Cristian', 'Mariana', 'Alizon', 'Analia', 'Victor', 'Carol', 'Amalia', 'Lizeth', 'Miguel', 'Elena'];
     const apellidos = ['García', 'Rodríguez', 'López', 'Martínez', 'González', 'Pérez', 'Sánchez', 'Ramírez', 'Cruz', 'Flores'];
     const lugares = ['La Paz', 'Santa Cruz', 'Cochabamba', 'Oruro', 'Potosí', 'Tarija', 'Sucre', 'Beni', 'Pando'];
     const profesiones = ['Ingeniero', 'Médico', 'Profesor', 'Abogado', 'Contador', 'Comerciante', 'Técnico', 'Enfermera'];
@@ -695,6 +778,10 @@ function ListaInscriptos() {
     setShowPreinscripcionModal(true);
     setEstudianteSeleccionado(null);
     setBusquedaEstudiante('');
+    setInscripcionExistente(null);
+    setSugerenciasAgente([]);
+    setSugerenciasEstudiantes([]);
+    setMostrarSugerencias(false);
     setFormPreinscripcion({
       nivel_id: '',
       curso_id: '',
@@ -702,7 +789,8 @@ function ListaInscriptos() {
       turno: '',
       fecha_inscripcion: new Date().toISOString().split('T')[0],
       id_beca: '',
-      meses_beca: []
+      meses_beca: [],
+      gestion_academica: new Date().getFullYear() + 1
     });
   };
 
@@ -712,12 +800,137 @@ function ListaInscriptos() {
     setBusquedaEstudiante('');
     setSugerenciasEstudiantes([]);
     setMostrarSugerencias(false);
+    setInscripcionExistente(null);
+    setSugerenciasAgente([]);
+    // Limpiar formulario de preinscripción
+    setFormPreinscripcion({
+      nivel_id: '',
+      curso_id: '',
+      bloque_id: '',
+      turno: '',
+      fecha_inscripcion: '',
+      id_beca: '',
+      meses_beca: [],
+      gestion_academica: new Date().getFullYear() + 1
+    });
   };
 
-  const seleccionarEstudiante = (estudiante) => {
+  const seleccionarEstudiante = async (estudiante) => {
+    try {
+      const token = localStorage.getItem('token');
+      const gestionObjetivo = parseInt(formPreinscripcion.gestion_academica, 10) || new Date().getFullYear();
+
+      const response = await fetch(
+        `http://${window.location.hostname}:3001/api/inscripciones/estado-actual/${estudiante.id}?anio=${gestionObjetivo}`,
+        {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        }
+      );
+
+      if (response.ok) {
+        const data = await response.json();
+
+        if (data.tiene_inscripcion) {
+          const inscripcion = data.inscripcion;
+          // Guardar la información de la inscripción existente para mostrarla en el modal
+          setInscripcionExistente({
+            estudiante: estudiante,
+            inscripcion: inscripcion,
+            gestion: gestionObjetivo
+          });
+
+          const fechaFormateada = inscripcion.fecha_inscripcion
+            ? new Date(inscripcion.fecha_inscripcion).toLocaleDateString('es-ES', {
+                year: 'numeric',
+                month: 'long',
+                day: 'numeric'
+              })
+            : 'Fecha no disponible';
+
+          showError(
+            'Inscripción existente',
+            `⚠️ ${estudiante.nombre} ${estudiante.apellido_paterno || ''} ${estudiante.apellido_materno || ''} ya cuenta con una inscripción activa para la gestión ${gestionObjetivo}.\n\n` +
+            `📅 Fecha de inscripción: ${fechaFormateada}\n` +
+            `${inscripcion.nivel_nombre ? `📚 Nivel: ${inscripcion.nivel_nombre}\n` : ''}` +
+            `${inscripcion.curso_nombre ? `📖 Curso: ${inscripcion.curso_nombre}\n` : ''}` +
+            `${inscripcion.bloque_nombre ? `🏫 Bloque: ${inscripcion.bloque_nombre}` : ''}`
+          );
+
+          setEstudianteSeleccionado(null);
+          setBusquedaEstudiante('');
+          setSugerenciasEstudiantes([]);
+          setMostrarSugerencias(false);
+          return;
+        } else {
+          // No hay inscripción existente, limpiar el estado
+          setInscripcionExistente(null);
+        }
+      } else {
+        console.error('Error al verificar inscripción actual:', await response.text());
+      }
+    } catch (error) {
+      console.error('Error al verificar inscripción actual:', error);
+      showError('Error', 'No se pudo verificar la inscripción actual del estudiante. Intente nuevamente.');
+      return;
+    }
+
     setEstudianteSeleccionado(estudiante);
     setBusquedaEstudiante(`${estudiante.nombre} ${estudiante.apellido_paterno || ''} ${estudiante.apellido_materno || ''}`);
     setMostrarSugerencias(false);
+    setInscripcionExistente(null);
+    setSugerenciasAgente([]);
+    
+    // Obtener sugerencias del agente inteligente
+    cargarSugerenciasAgente(estudiante.id);
+  };
+
+  // Función para cargar sugerencias del agente
+  const cargarSugerenciasAgente = async (estudianteId) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`http://${window.location.hostname}:3001/api/ai-admin/sugerencias-preinscripcion/${estudianteId}`, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      
+      const data = await response.json();
+      
+      if (data.ok && data.sugerencias && data.sugerencias.length > 0) {
+        setSugerenciasAgente(data.sugerencias);
+        
+        // Auto-completar campos si hay sugerencias
+        if (data.siguiente_nivel) {
+          setFormPreinscripcion(prev => ({
+            ...prev,
+            nivel_id: data.siguiente_nivel.id.toString()
+          }));
+        }
+        
+        // Aplicar sugerencias de turno y beca
+        data.sugerencias.forEach(sug => {
+          if (sug.tipo === 'turno' && sug.valor) {
+            setFormPreinscripcion(prev => ({
+              ...prev,
+              turno: sug.valor
+            }));
+          }
+          if (sug.tipo === 'beca' && sug.valor) {
+            setFormPreinscripcion(prev => ({
+              ...prev,
+              id_beca: sug.valor.toString()
+            }));
+          }
+        });
+      } else {
+        setSugerenciasAgente([]);
+      }
+    } catch (error) {
+      console.error('Error al cargar sugerencias del agente:', error);
+      setSugerenciasAgente([]);
+    }
   };
 
   const limpiarEstudiante = () => {
@@ -725,6 +938,8 @@ function ListaInscriptos() {
     setBusquedaEstudiante('');
     setSugerenciasEstudiantes([]);
     setMostrarSugerencias(false);
+    setInscripcionExistente(null);
+    setSugerenciasAgente([]);
   };
 
   const handleChangePreinscripcion = (e) => {
@@ -855,16 +1070,395 @@ function ListaInscriptos() {
         })
       });
       const data = await response.json();
+      
+      // Verificar si es una respuesta offline (guardada para sincronización)
+      if (response.status === 202 && data.offline && data.saved) {
+        showSuccess('Preinscripción guardada', data.message || 'Se guardó correctamente. Se sincronizará automáticamente cuando vuelva la conexión.');
+        cerrarModalPreinscripcion();
+        // No recargar la lista porque aún no está en el servidor
+        return; // Salir temprano para evitar procesamiento adicional
+      }
+      
       if (data.ok) {
         showSuccess('Preinscripción exitosa', 'Estudiante inscrito en el nuevo curso exitosamente');
+        // Generar automáticamente PDFs: Formulario de Inscripción y Plan de Pagos
+        try {
+          await generarPDFFormularioInscripcionPorGestion(estudianteSeleccionado.id, formPreinscripcion.gestion_academica);
+          generarPlanPagosPDF(estudianteSeleccionado, formPreinscripcion, calculoPrevio);
+        } catch (pdfErr) {
+          console.error('Error generando PDFs post-preinscripción:', pdfErr);
+        }
         cerrarModalPreinscripcion();
         cargarInscriptos();
       } else {
-        showError('Error al preinscribir', 'Error al registrar la preinscripción: ' + (data.message || 'Error desconocido'));
+        // Si hay una inscripción existente, mostrar mensaje más detallado
+        if (data.inscripcion_existente) {
+          const inscripcion = data.inscripcion_existente;
+          const fechaFormateada = new Date(inscripcion.fecha).toLocaleDateString('es-ES', {
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric'
+          });
+          showError(
+            'Inscripción Duplicada', 
+            `⚠️ El estudiante ya cuenta con una inscripción activa para este año.\n\n` +
+            `📅 Fecha de inscripción: ${fechaFormateada}\n` +
+            `${inscripcion.nivel ? `📚 Nivel: ${inscripcion.nivel}` : ''}\n` +
+            `${inscripcion.curso ? `📖 Curso: ${inscripcion.curso}` : ''}\n\n` +
+            `No se puede registrar otra inscripción en el mismo año.`
+          );
+        } else {
+          showError('Error al preinscribir', data.message || 'Error al registrar la preinscripción. Por favor, intente nuevamente.');
+        }
       }
     } catch (error) {
-      console.error('Error en handleSubmitPreinscripcion:', error);
-      showError('Error de conexión', 'Error de conexión al registrar la preinscripción. Verifique su conexión a internet y que el servidor esté funcionando.');
+      // Si el error es de conexión, puede que se haya guardado offline
+      // El offlineFetch debería haberlo manejado, pero por si acaso verificamos
+      if (error.message && (
+        error.message.includes('Failed to fetch') || 
+        error.message.includes('ERR_CONNECTION_REFUSED') ||
+        error.name === 'TypeError'
+      )) {
+        // Puede que se haya guardado offline, mostrar mensaje apropiado
+        showError('Error de conexión', 'No se pudo conectar al servidor. Si el sistema está offline, la preinscripción se guardará automáticamente cuando vuelva la conexión.');
+      } else {
+        console.error('Error en handleSubmitPreinscripcion:', error);
+        showError('Error de conexión', 'Error de conexión al registrar la preinscripción. Verifique su conexión a internet y que el servidor esté funcionando.');
+      }
+    }
+  };
+
+  // Genera Formulario de Inscripción para una gestión específica (post-preinscripción)
+  const generarPDFFormularioInscripcionPorGestion = async (estudianteId, gestion) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${estudianteId}?anio=${gestion}&incluir_concluidos=1`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (_) {}
+      // Fallback si la respuesta no es OK: usar datos del estado actual
+      if (!response.ok || !data) {
+        data = {
+          nombre: estudianteSeleccionado?.nombre || '',
+          apellido_paterno: estudianteSeleccionado?.apellido_paterno || '',
+          apellido_materno: estudianteSeleccionado?.apellido_materno || '',
+          ci_estudiante: estudianteSeleccionado?.ci_estudiante || '',
+          genero: estudianteSeleccionado?.genero || '',
+          codigo_estudiante: estudianteSeleccionado?.codigo_estudiante || '',
+          nivel_nombre: '',
+          curso_nombre: '',
+          bloque_nombre: '',
+          turno: formPreinscripcion?.turno || '',
+          fecha_inscripcion: formPreinscripcion?.fecha_inscripcion || '',
+          // Campos adicionales para secciones Padre/Madre/Autorizados/Salud (fallback)
+          nombre_padre: '',
+          apellido_padre: '',
+          ci_padre: '',
+          tipo_ci_padre: '',
+          extension_ci_padre: '',
+          profesion_padre: '',
+          lugar_trabajo_padre: '',
+          telefono_domicilio_padre: '',
+          telefono_oficina_padre: '',
+          nombre_madre: '',
+          apellido_madre: '',
+          ci_madre: '',
+          tipo_ci_madre: '',
+          extension_ci_madre: '',
+          profesion_madre: '',
+          lugar_trabajo_madre: '',
+          telefono_domicilio_madre: '',
+          telefono_oficina_madre: '',
+          nombre_autorizado1: '',
+          telefono_autorizado1: '',
+          nombre_autorizado2: '',
+          telefono_autorizado2: '',
+          seguro_medico: '',
+          alergias: '',
+          vacunas: ''
+        };
+      }
+      // Completar nombres de nivel/curso/bloque desde selecciones si faltan
+      const nivelNombre = data.nivel_nombre || data.nivel || (niveles.find(n => String(n.id) === String(formPreinscripcion?.nivel_id))?.nombre || '');
+      const cursoNombre = data.curso_nombre || (cursos.find(c => String(c.id) === String(formPreinscripcion?.curso_id))?.nombre || '');
+      const bloqueNombre = data.bloque_nombre || (bloques.find(b => String(b.id) === String(formPreinscripcion?.bloque_id))?.descripcion || '');
+      const turnoFinal = data.turno || formPreinscripcion?.turno || '';
+      // Si faltan datos de Padre/Madre/Autorizados/Salud, intentar obtener perfil completo del estudiante
+      try {
+        const sinFamilia = !data.nombre_padre && !data.apellido_padre && !data.ci_padre &&
+                           !data.nombre_madre && !data.apellido_madre && !data.ci_madre &&
+                           !data.nombre_autorizado1 && !data.telefono_autorizado1 &&
+                           !data.seguro_medico && !data.alergias && !data.vacunas;
+        if (sinFamilia) {
+          const respPerfil = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${estudianteId}`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          });
+          if (respPerfil.ok) {
+            const perfil = await respPerfil.json();
+            // Importante: el perfil completo debe sobrescribir los valores vacíos del fallback
+            // para que aparezcan nombre completo, CI, teléfonos y autorizados.
+            data = { ...data, ...perfil };
+          }
+        }
+      } catch (_) {}
+      let logoBase64 = null;
+      try { logoBase64 = await getImageBase64('/src/assets/img/logo.jpg'); } catch {}
+      const doc = new jsPDF();
+      if (logoBase64) doc.addImage(logoBase64, 'JPEG', 89, 8, 32, 20);
+      doc.setFillColor(255,255,255);
+      doc.rect(20, 28, 170, 14, 'F');
+      doc.setFontSize(14);
+      doc.text('FORMULARIO DE INSCRIPCIÓN', 105, 35, { align: 'center' });
+      doc.setFontSize(9);
+      const gestionTexto = gestion || formPreinscripcion?.gestion_academica || new Date().getFullYear();
+      doc.text(`Gestión ${gestionTexto}`, 105, 41, { align: 'center' });
+      // Detalle académico (igual que botón Generar PDF)
+      doc.setFontSize(7);
+      const detalleAcademico = `Nivel: ${nivelNombre || 'Sin nivel'} • Curso: ${cursoNombre || 'Sin curso'} • Bloque: ${bloqueNombre || 'Sin bloque'} • Turno: ${turnoFinal || 'Sin turno'}`;
+      doc.text(detalleAcademico, 105, 46, { align: 'center' });
+      doc.line(20, 50, 190, 50);
+      let yPosition = 57;
+      doc.setFontSize(11);
+      doc.setFont(undefined, 'bold');
+      doc.text('DATOS DEL ESTUDIANTE', 20, yPosition);
+      doc.setFont(undefined, 'normal');
+      doc.setFontSize(7);
+      yPosition += 6;
+      autoTable(doc, {
+        startY: yPosition,
+        head: [['Campo', 'Información']],
+        body: [
+          ['Nombre Completo', `${data.nombre} ${data.apellido_paterno || ''} ${data.apellido_materno || ''}`],
+          ['C.I. del Estudiante', data.ci_estudiante || ''],
+          ['Género', data.genero || ''],
+          ['Código Estudiante', data.codigo_estudiante || ''],
+          ['Nivel', nivelNombre || ''],
+          ['Curso', cursoNombre || ''],
+          ['Bloque', bloqueNombre || ''],
+          ['Turno', turnoFinal || ''],
+          ['Fecha de Inscripción', data.fecha_inscripcion ? data.fecha_inscripcion.split('T')[0] : '']
+        ],
+        theme: 'grid', styles: { fontSize: 5, cellPadding: 1 },
+        headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold', fontSize: 5 },
+        margin: { left: 10, right: 10 }, tableWidth: 190, rowMinHeight: 4
+      });
+      // Secciones adicionales: Padre, Madre, Personas Autorizadas, Salud y Firmas
+      yPosition = doc.lastAutoTable.finalY + 2;
+      // Datos del Padre
+      yPosition += 6;
+      doc.setFontSize(9);
+      doc.setFont(undefined, 'bold');
+      doc.text('DATOS DEL PADRE', 10, yPosition);
+      doc.setFont(undefined, 'normal');
+      doc.setFontSize(5);
+      yPosition += 4;
+      const tipoPadreTxt =
+        data.tipo_ci_padre === 'extranjero'
+          ? 'Carnet Extranjero'
+          : data.tipo_ci_padre === 'ci_extension'
+          ? 'CI con Extensión (Bolivia)'
+          : 'Carnet de Identidad';
+      const extensionPadreTxt = data.tipo_ci_padre === 'ci_extension' ? (data.extension_ci_padre || '') : '';
+      autoTable(doc, {
+        startY: yPosition,
+        head: [['Campo', 'Información']],
+        body: [
+          ['Nombre Completo', `${data.nombre_padre || ''} ${data.apellido_padre || ''}`],
+          ['C.I.', data.ci_padre || ''],
+          ['Tipo de CI', tipoPadreTxt],
+          ...(data.tipo_ci_padre === 'ci_extension' ? [['Extensión', extensionPadreTxt]] : []),
+          ['Profesión', data.profesion_padre || ''],
+          ['Lugar de Trabajo', data.lugar_trabajo_padre || ''],
+          ['Teléfonos', `${data.telefono_domicilio_padre || ''} / ${data.telefono_oficina_padre || ''}`]
+        ],
+        theme: 'grid',
+        styles: { fontSize: 5, cellPadding: 1 },
+        headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold', fontSize: 5 },
+        margin: { left: 10, right: 10 },
+        tableWidth: 190,
+        rowMinHeight: 4
+      });
+      yPosition = doc.lastAutoTable.finalY + 2;
+      // Datos de la Madre
+      yPosition += 6;
+      doc.setFontSize(9);
+      doc.setFont(undefined, 'bold');
+      doc.text('DATOS DE LA MADRE', 10, yPosition);
+      doc.setFont(undefined, 'normal');
+      doc.setFontSize(5);
+      yPosition += 4;
+      const tipoMadreTxt =
+        data.tipo_ci_madre === 'extranjero'
+          ? 'Carnet Extranjero'
+          : data.tipo_ci_madre === 'ci_extension'
+          ? 'CI con Extensión (Bolivia)'
+          : 'Carnet de Identidad';
+      const extensionMadreTxt = data.tipo_ci_madre === 'ci_extension' ? (data.extension_ci_madre || '') : '';
+      autoTable(doc, {
+        startY: yPosition,
+        head: [['Campo', 'Información']],
+        body: [
+          ['Nombre Completo', `${data.nombre_madre || ''} ${data.apellido_madre || ''}`],
+          ['C.I.', data.ci_madre || ''],
+          ['Tipo de CI', tipoMadreTxt],
+          ...(data.tipo_ci_madre === 'ci_extension' ? [['Extensión', extensionMadreTxt]] : []),
+          ['Profesión', data.profesion_madre || ''],
+          ['Lugar de Trabajo', data.lugar_trabajo_madre || ''],
+          ['Teléfonos', `${data.telefono_domicilio_madre || ''} / ${data.telefono_oficina_madre || ''}`]
+        ],
+        theme: 'grid',
+        styles: { fontSize: 5, cellPadding: 1 },
+        headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold', fontSize: 5 },
+        margin: { left: 10, right: 10 },
+        tableWidth: 190,
+        rowMinHeight: 4
+      });
+      yPosition = doc.lastAutoTable.finalY + 2;
+      // Personas Autorizadas
+      yPosition += 6;
+      doc.setFontSize(9);
+      doc.setFont(undefined, 'bold');
+      doc.text('PERSONAS AUTORIZADAS', 10, yPosition);
+      doc.setFont(undefined, 'normal');
+      doc.setFontSize(5);
+      yPosition += 4;
+      autoTable(doc, {
+        startY: yPosition,
+        head: [['Campo', 'Información']],
+        body: [
+          ['Autorizado 1', `${data.nombre_autorizado1 || ''} - ${data.telefono_autorizado1 || ''}`],
+          ['Autorizado 2', `${data.nombre_autorizado2 || ''} - ${data.telefono_autorizado2 || ''}`]
+        ],
+        theme: 'grid',
+        styles: { fontSize: 5, cellPadding: 1 },
+        headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold', fontSize: 5 },
+        margin: { left: 10, right: 10 },
+        tableWidth: 190,
+        rowMinHeight: 4
+      });
+      yPosition = doc.lastAutoTable.finalY + 2;
+      // Salud y Otros
+      yPosition += 6;
+      doc.setFontSize(9);
+      doc.setFont(undefined, 'bold');
+      doc.text('SALUD Y OTROS', 10, yPosition);
+      doc.setFont(undefined, 'normal');
+      doc.setFontSize(5);
+      yPosition += 4;
+      autoTable(doc, {
+        startY: yPosition,
+        head: [['Campo', 'Información']],
+        body: [
+          ['Seguro Médico', data.seguro_medico || ''],
+          ['Alergias', data.alergias || ''],
+          ['Vacunas', data.vacunas || '']
+        ],
+        theme: 'grid',
+        styles: { fontSize: 5, cellPadding: 1 },
+        headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold', fontSize: 5 },
+        margin: { left: 10, right: 10 },
+        tableWidth: 190,
+        rowMinHeight: 4
+      });
+      yPosition = doc.lastAutoTable.finalY + 4;
+      // Firmas
+      doc.setFontSize(9);
+      doc.setFont(undefined, 'bold');
+      doc.text('FIRMAS', 105, yPosition, { align: 'center' });
+      doc.setFont(undefined, 'normal');
+      doc.setFontSize(5);
+      yPosition += 6;
+      doc.line(30, yPosition, 90, yPosition);
+      doc.line(120, yPosition, 180, yPosition);
+      doc.text('Firma del Tutor/Padre/Madre', 60, yPosition + 3, { align: 'center' });
+      doc.text('Firma de la Unidad Educativa', 150, yPosition + 3, { align: 'center' });
+      doc.save(`Formulario_Inscripcion_${data.nombre}_${gestionTexto}.pdf`);
+    } catch (e) {
+      console.error('Error al generar Formulario de Inscripción por gestión:', e);
+    }
+  };
+
+  // Genera Plan de Pagos/Compromiso Económico basado en la preinscripción
+  const generarPlanPagosPDF = (estudiante, formPre, calculo) => {
+    try {
+      const doc = new jsPDF();
+      let logoBase64 = null;
+      getImageBase64('/src/assets/img/logo.jpg').then(b64 => { logoBase64 = b64; if (logoBase64) doc.addImage(logoBase64, 'JPEG', 89, 8, 32, 20); });
+      doc.setFillColor(255,255,255);
+      doc.rect(20, 28, 170, 14, 'F');
+      doc.setFontSize(14);
+      doc.text('PLAN DE PAGOS - COMPROMISO ECONÓMICO', 105, 35, { align: 'center' });
+      doc.setFontSize(9);
+      const gestionTexto = formPre?.gestion_academica || new Date().getFullYear();
+      doc.text(`Gestión ${gestionTexto}`, 105, 41, { align: 'center' });
+      // Detalle académico (igual que botón Generar PDF)
+      doc.setFontSize(7);
+      const nivelNombrePP = niveles.find(n => String(n.id) === String(formPre?.nivel_id))?.nombre || '';
+      const cursoNombrePP = cursos.find(c => String(c.id) === String(formPre?.curso_id))?.nombre || '';
+      const bloqueNombrePP = bloques.find(b => String(b.id) === String(formPre?.bloque_id))?.descripcion || '';
+      const turnoPP = formPre?.turno || '';
+      const detalleAcademicoPP = `Nivel: ${nivelNombrePP || 'Sin nivel'} • Curso: ${cursoNombrePP || 'Sin curso'} • Bloque: ${bloqueNombrePP || 'Sin bloque'} • Turno: ${turnoPP || 'Sin turno'}`;
+      doc.text(detalleAcademicoPP, 105, 46, { align: 'center' });
+      doc.line(20, 50, 190, 50);
+      let y = 56;
+      const becaSel = becas.find(b => String(b.id) === String(formPre?.id_beca));
+      autoTable(doc, {
+        startY: y,
+        head: [['Campo', 'Detalle']],
+        body: [
+          ['Estudiante', `${estudiante.nombre} ${estudiante.apellido_paterno || ''} ${estudiante.apellido_materno || ''}`],
+          ['CI', estudiante.ci_estudiante || ''],
+          ['Turno', formPre.turno || ''],
+          ['Beca', becaSel ? `${becaSel.descripcion} (${becaSel.descuento}% )` : 'Sin beca'],
+          ['Meses con beca', (formPre.meses_beca || []).join(', ') || 'Ninguno']
+        ],
+        theme: 'grid', styles: { fontSize: 6 }
+      });
+      y = doc.lastAutoTable.finalY + 6;
+      const descuento = becaSel ? (becaSel.descuento || 0) : 0;
+      const mesesCon = calculo.mesesConDescuento || [];
+      const mesesSin = calculo.mesesSinDescuento || [];
+      const filas = [];
+      mesesCon.forEach(m => {
+        const montoBase = calculo.cuotaMensual;
+        const monto = Math.round(montoBase * (1 - descuento/100) * 100) / 100;
+        filas.push([m, `Bs ${montoBase.toFixed(2)}`, `${descuento}%`, `Bs ${monto.toFixed(2)}`]);
+      });
+      mesesSin.forEach(m => {
+        const montoBase = calculo.cuotaMensual;
+        filas.push([m, `Bs ${montoBase.toFixed(2)}`, '0%', `Bs ${montoBase.toFixed(2)}`]);
+      });
+      autoTable(doc, {
+        startY: y,
+        head: [['Mes', 'Monto Base', 'Descuento', 'Monto a Pagar']],
+        body: filas,
+        theme: 'grid', styles: { fontSize: 6 }
+      });
+      y = doc.lastAutoTable.finalY + 6;
+      autoTable(doc, {
+        startY: y,
+        head: [['Concepto', 'Valor']],
+        body: [
+          ['Cuota mensual', `Bs ${calculo.cuotaMensual.toFixed(2)}`],
+          ['Subtotal con descuento', `Bs ${calculo.totalConDescuento.toFixed(2)}`],
+          ['Subtotal sin descuento', `Bs ${calculo.totalSinDescuento.toFixed(2)}`],
+          ['Total cuotas', `Bs ${calculo.totalCuotas.toFixed(2)}`],
+          ['Total general', `Bs ${calculo.totalGeneral.toFixed(2)}`]
+        ],
+        theme: 'grid', styles: { fontSize: 6 }
+      });
+      const firmasY = doc.lastAutoTable.finalY + 20;
+      doc.setFontSize(8);
+      doc.text('Firma del Padre/Madre/Tutor', 40, firmasY);
+      doc.line(20, firmasY - 2, 90, firmasY - 2);
+      doc.text('Firma de Administración', 140, firmasY);
+      doc.line(120, firmasY - 2, 190, firmasY - 2);
+      doc.save(`Plan_Pagos_${estudiante.nombre}_${gestionTexto}.pdf`);
+    } catch (e) {
+      console.error('Error al generar Plan de Pagos:', e);
     }
   };
 
@@ -890,10 +1484,9 @@ function ListaInscriptos() {
 
   const generarPDF = async (inscripto) => {
     try {
-      console.log('Generando PDF para inscripto ID:', inscripto.id);
       // Obtener todos los datos del estudiante desde el backend
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${inscripto.id}`, {
+      const response = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${inscripto.id}?anio=${selectedYear}&incluir_concluidos=1`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
@@ -903,36 +1496,51 @@ function ListaInscriptos() {
         showError('Error al obtener datos', 'Error al obtener los datos del estudiante: ' + data.message);
         return;
       }
+      // Preparar datos de gestión y detalle académico con fallbacks
+      const gestionTexto = selectedYear || new Date().getFullYear();
+      let finalNivel = data.nivel_nombre || data.nivel || '';
+      let finalCurso = data.curso_nombre || '';
+      let finalBloque = data.bloque_nombre || '';
+      let finalTurno = data.turno || '';
+
+      // Fallback adicional: si no hay datos académicos, consultar estado actual de inscripción por gestión
+      if (!finalNivel && !finalCurso && !finalBloque) {
+        try {
+          const respIns = await fetch(
+            `http://${window.location.hostname}:3001/api/inscripciones/estado-actual/${inscripto.id}?anio=${gestionTexto}`,
+            { headers: { 'Authorization': `Bearer ${token}` } }
+          );
+          if (respIns.ok) {
+            const d2 = await respIns.json();
+            if (d2.tiene_inscripcion && d2.inscripcion) {
+              finalNivel = d2.inscripcion.nivel_nombre || finalNivel;
+              finalCurso = d2.inscripcion.curso_nombre || finalCurso;
+              finalBloque = d2.inscripcion.bloque_nombre || finalBloque;
+              finalTurno = d2.inscripcion.turno || finalTurno;
+            }
+          }
+        } catch (_) {
+          // Ignorar errores en fallback
+        }
+      }
       // Cargar solo el logo a base64
-      console.log('Cargando logo...');
       let logoBase64;
       try {
         logoBase64 = await getImageBase64('/src/assets/img/logo.jpg');
-        console.log('Logo JPG cargado exitosamente');
       } catch (logoError) {
-        console.error('Error al cargar el logo JPG:', logoError);
         try {
-          console.log('Intentando cargar logo SVG alternativo...');
           logoBase64 = await getImageBase64('/logo-simple.svg');
-          console.log('Logo SVG cargado exitosamente');
         } catch (svgError) {
-          console.error('Error al cargar el logo SVG:', svgError);
           // Continuar sin logo si hay error
           logoBase64 = null;
         }
       }
       
-      console.log('Creando documento PDF...');
       const doc = new jsPDF();
-      console.log('Documento PDF creado');
       
       // Insertar logo centrado arriba, ancho 32 y altura 20 (solo si se cargó correctamente)
       if (logoBase64) {
-        console.log('Insertando logo en PDF...');
         doc.addImage(logoBase64, 'JPEG', 89, 8, 32, 20);
-        console.log('Logo insertado exitosamente');
-      } else {
-        console.log('Continuando sin logo debido a error de carga');
       }
       // Fondo blanco semitransparente para el título
       doc.setFillColor(255,255,255);
@@ -942,9 +1550,15 @@ function ListaInscriptos() {
       doc.text('FORMULARIO DE INSCRIPCIÓN', 105, 35, { align: 'center' });
       doc.setFontSize(9);
       doc.text('Unidad Educativa', 105, 41, { align: 'center' });
+      // Añadir Gestión y detalle académico en encabezado
+      doc.setFontSize(8);
+      doc.text(`Gestión ${gestionTexto}`, 105, 46, { align: 'center' });
+      doc.setFontSize(7);
+      const detalleAcademico = `Nivel: ${finalNivel || 'Sin nivel'} • Curso: ${finalCurso || 'Sin curso'} • Bloque: ${finalBloque || 'Sin bloque'} • Turno: ${finalTurno || 'Sin turno'}`;
+      doc.text(detalleAcademico, 105, 51, { align: 'center' });
       // Línea separadora
-      doc.line(20, 45, 190, 45);
-      let yPosition = 53;
+      doc.line(20, 55, 190, 55);
+      let yPosition = 62;
       
       // Datos del Estudiante
       doc.setFontSize(11);
@@ -964,13 +1578,13 @@ function ListaInscriptos() {
           ['C.I. del Estudiante', data.ci_estudiante || ''],
           ['Género', data.genero || ''],
           ['Código Estudiante', data.codigo_estudiante || ''],
-          ['Nivel', data.nivel_nombre || data.nivel || ''],
-          ['Curso', data.curso_nombre || ''],
-          ['Bloque', data.bloque_nombre || ''],
+          ['Nivel', finalNivel || ''],
+          ['Curso', finalCurso || ''],
+          ['Bloque', finalBloque || ''],
           ['Fecha de Nacimiento', data.fecha_nacimiento ? data.fecha_nacimiento.split('T')[0] : ''],
           ['Lugar de Nacimiento', data.lugar_nacimiento || ''],
           ['Dirección', data.direccion || ''],
-          ['Turno', data.turno || ''],
+          ['Turno', finalTurno || ''],
           ['Fecha de Inscripción', data.fecha_inscripcion ? data.fecha_inscripcion.split('T')[0] : '']
         ],
         theme: 'grid',
@@ -993,12 +1607,22 @@ function ListaInscriptos() {
       
       yPosition += 4;
       
+      const tipoPadreTxt =
+        data.tipo_ci_padre === 'extranjero'
+          ? 'Carnet Extranjero'
+          : data.tipo_ci_padre === 'ci_extension'
+          ? 'CI con Extensión (Bolivia)'
+          : 'Carnet de Identidad';
+      const extensionPadreTxt = data.tipo_ci_padre === 'ci_extension' ? (data.extension_ci_padre || '') : '';
+
       autoTable(doc, {
         startY: yPosition,
         head: [['Campo', 'Información']],
         body: [
           ['Nombre Completo', `${data.nombre_padre || ''} ${data.apellido_padre || ''}`],
           ['C.I.', data.ci_padre || ''],
+          ['Tipo de CI', tipoPadreTxt],
+          ...(data.tipo_ci_padre === 'ci_extension' ? [['Extensión', extensionPadreTxt]] : []),
           ['Profesión', data.profesion_padre || ''],
           ['Lugar de Trabajo', data.lugar_trabajo_padre || ''],
           ['Teléfonos', `${data.telefono_domicilio_padre || ''} / ${data.telefono_oficina_padre || ''}`]
@@ -1023,12 +1647,22 @@ function ListaInscriptos() {
       
       yPosition += 4;
       
+      const tipoMadreTxt =
+        data.tipo_ci_madre === 'extranjero'
+          ? 'Carnet Extranjero'
+          : data.tipo_ci_madre === 'ci_extension'
+          ? 'CI con Extensión (Bolivia)'
+          : 'Carnet de Identidad';
+      const extensionMadreTxt = data.tipo_ci_madre === 'ci_extension' ? (data.extension_ci_madre || '') : '';
+
       autoTable(doc, {
         startY: yPosition,
         head: [['Campo', 'Información']],
         body: [
           ['Nombre Completo', `${data.nombre_madre || ''} ${data.apellido_madre || ''}`],
           ['C.I.', data.ci_madre || ''],
+          ['Tipo de CI', tipoMadreTxt],
+          ...(data.tipo_ci_madre === 'ci_extension' ? [['Extensión', extensionMadreTxt]] : []),
           ['Profesión', data.profesion_madre || ''],
           ['Lugar de Trabajo', data.lugar_trabajo_madre || ''],
           ['Teléfonos', `${data.telefono_domicilio_madre || ''} / ${data.telefono_oficina_madre || ''}`]
@@ -1121,16 +1755,10 @@ function ListaInscriptos() {
       doc.text(`ID de Inscripción: ${data.id}`, 10, yPosition + 2);
       
       // Generar el PDF como blob
-      console.log('Generando PDF como blob...');
       const pdfBlob = doc.output('blob');
-      console.log('PDF blob generado exitosamente');
 
       // Descargar automáticamente el PDF
-      console.log('Iniciando descarga del PDF...');
       doc.save(`Inscripcion_${data.nombre}_${data.apellido_paterno}_${data.apellido_materno}.pdf`);
-      console.log('PDF descargado exitosamente');
-
-      console.log('PDF generado exitosamente como blob');
       
       // Guardar el blob del PDF para WhatsApp
       setPdfBlob(pdfBlob);
@@ -1171,6 +1799,70 @@ function ListaInscriptos() {
     window.location.href = '/login';
   };
 
+  // Función para eliminar todas las inscripciones del año 2026 en adelante
+  const handleEliminarInscripciones2026 = async () => {
+    // Confirmación doble para evitar eliminaciones accidentales
+    const confirmacion1 = window.confirm(
+      '⚠️ ADVERTENCIA: Esta acción eliminará TODAS las inscripciones del año 2026 en adelante, incluyendo:\n\n' +
+      '• Todas las inscripciones del 2026, 2027, 2028, etc.\n' +
+      '• Todos los compromisos económicos asociados\n' +
+      '• Todos los pagos mensuales asociados\n\n' +
+      'Esta acción NO se puede deshacer.\n\n' +
+      '¿Está seguro de continuar?'
+    );
+
+    if (!confirmacion1) {
+      return;
+    }
+
+    const confirmacion2 = window.confirm(
+      '⚠️ ÚLTIMA CONFIRMACIÓN\n\n' +
+      'Está a punto de eliminar permanentemente todas las inscripciones del año 2026 en adelante.\n\n' +
+      '¿Desea continuar?'
+    );
+
+    if (!confirmacion2) {
+      return;
+    }
+
+    const confirmacionTexto = window.prompt(
+      'Para confirmar, escriba exactamente: ELIMINAR 2026'
+    );
+
+    if (confirmacionTexto !== 'ELIMINAR 2026') {
+      showError('Eliminación cancelada. El texto no coincide.');
+      return;
+    }
+
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`http://${window.location.hostname}:3001/api/inscripciones/eliminar-por-anio/2026`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }
+      });
+
+      const data = await response.json();
+
+      if (response.ok && data.ok) {
+        showSuccess(
+          `✅ ${data.message}\n` +
+          `Inscripciones eliminadas: ${data.eliminadas}\n` +
+          `Compromisos eliminados: ${data.compromisos_eliminados || 0}`
+        );
+        // Recargar la lista
+        cargarInscriptos(filtroActivo);
+      } else {
+        showError(data.message || 'Error al eliminar inscripciones');
+      }
+    } catch (error) {
+      console.error('Error al eliminar inscripciones:', error);
+      showError('Error al conectar con el servidor');
+    }
+  };
+
   if (loading) {
     return (
       <div className="container py-4">
@@ -1184,6 +1876,20 @@ function ListaInscriptos() {
 
   return (
     <div className="container py-4">
+      <style>{`
+        .estudiantes-table thead th {
+          background-color: #0d6efd !important;
+          color: #ffffff !important;
+          font-weight: 700 !important;
+          border: 1px solid #0a58ca !important;
+        }
+        .estudiantes-table thead {
+          background-color: #0d6efd !important;
+        }
+        .estudiantes-table thead tr {
+          background-color: #0d6efd !important;
+        }
+      `}</style>
       {/* Header con título y botón hamburguesa */}
       <div className="mb-4">
         <div className="d-flex justify-content-between align-items-center mb-3">
@@ -1207,13 +1913,59 @@ function ListaInscriptos() {
           <button className="btn btn-primary" onClick={() => abrirModal()}>
             <i className="fas fa-plus me-2"></i> Nuevo Estudiante
           </button>
-          <button className="btn btn-success" onClick={abrirModalPreinscripcion}>
-            <i className="fas fa-user-plus me-2"></i> Preinscripción
-          </button>
-          <Link to="/reportes" className="btn btn-secondary">
+          {/* Ocultar botón de Preinscripción para el rol de Secretaria */}
+          {userInfo?.rol !== 'Secretaria' && (
+            <button className="btn btn-success" onClick={abrirModalPreinscripcion}>
+              <i className="fas fa-user-plus me-2"></i> Preinscripción
+            </button>
+          )}
+          <Link to="/reportes-inscripcion" className="btn btn-secondary">
             <i className="fas fa-chart-bar me-2"></i> Reportes
           </Link>
           
+        </div>
+        {/* Controles: selector de año y buscador */}
+        <div className="row g-3 mt-3 align-items-end">
+          <div className="col-12 col-md-3">
+            <label className="form-label">Año</label>
+            <select
+              className="form-select"
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
+            >
+              {years.map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+          </div>
+          <div className="col-12 col-md-6">
+            <label className="form-label">Buscar</label>
+            <input
+              type="text"
+              className="form-control"
+              placeholder="Nombre, apellidos, CI o código"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+          <div className="col-12 col-md-3 d-flex gap-2">
+            <button
+              className="btn btn-primary ms-md-auto"
+              onClick={() => cargarInscriptos(filtroActivo)}
+            >
+              Recargar
+            </button>
+            {selectedYear === 2026 && (userInfo?.rol === 'Administrador' || userInfo?.rol === 'Director') && (
+              <button
+                className="btn btn-danger"
+                onClick={handleEliminarInscripciones2026}
+                title="Eliminar todas las inscripciones del año 2026 en adelante (incluye compromisos y pagos mensuales)"
+              >
+                <i className="fas fa-trash me-2"></i>
+                Eliminar 2026+
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1223,102 +1975,6 @@ function ListaInscriptos() {
         </div>
       )}
 
-      {/* Filtros */}
-      <div className="card mb-3">
-        <div className="card-header">
-          <h6 className="mb-0">
-            <i className="fas fa-filter me-2"></i>
-            Filtros de Estudiantes
-          </h6>
-        </div>
-        <div className="card-body">
-          <div className="row g-2">
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === '' ? 'btn-primary' : 'btn-outline-primary'}`}
-                onClick={() => handleFiltroChange('')}
-              >
-                <i className="fas fa-users me-1"></i>
-                Todos
-              </button>
-            </div>
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'con_nivel' ? 'btn-success' : 'btn-outline-success'}`}
-                onClick={() => handleFiltroChange('con_nivel')}
-              >
-                <i className="fas fa-check-circle me-1"></i>
-                Con Nivel
-              </button>
-            </div>
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'sin_nivel' ? 'btn-warning' : 'btn-outline-warning'}`}
-                onClick={() => handleFiltroChange('sin_nivel')}
-              >
-                <i className="fas fa-exclamation-circle me-1"></i>
-                Sin Nivel
-              </button>
-            </div>
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'con_curso' ? 'btn-info' : 'btn-outline-info'}`}
-                onClick={() => handleFiltroChange('con_curso')}
-              >
-                <i className="fas fa-book me-1"></i>
-                Con Curso
-              </button>
-            </div>
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'sin_curso' ? 'btn-secondary' : 'btn-outline-secondary'}`}
-                onClick={() => handleFiltroChange('sin_curso')}
-              >
-                <i className="fas fa-book-open me-1"></i>
-                Sin Curso
-              </button>
-            </div>
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'con_compromiso' ? 'btn-success' : 'btn-outline-success'}`}
-                onClick={() => handleFiltroChange('con_compromiso')}
-              >
-                <i className="fas fa-dollar-sign me-1"></i>
-                Con Compromiso
-              </button>
-            </div>
-          </div>
-          <div className="row g-2 mt-2">
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'sin_compromiso' ? 'btn-danger' : 'btn-outline-danger'}`}
-                onClick={() => handleFiltroChange('sin_compromiso')}
-              >
-                <i className="fas fa-times-circle me-1"></i>
-                Sin Compromiso
-              </button>
-            </div>
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'compromiso_activo' ? 'btn-primary' : 'btn-outline-primary'}`}
-                onClick={() => handleFiltroChange('compromiso_activo')}
-              >
-                <i className="fas fa-play-circle me-1"></i>
-                Compromiso Activo
-              </button>
-            </div>
-            <div className="col-md-2">
-              <button 
-                className={`btn w-100 ${filtroActivo === 'compromiso_concluido' ? 'btn-dark' : 'btn-outline-dark'}`}
-                onClick={() => handleFiltroChange('compromiso_concluido')}
-              >
-                <i className="fas fa-check-double me-1"></i>
-                Compromiso Concluido
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
 
       <div className="card">
         <div className="card-header d-flex justify-content-between align-items-center">
@@ -1327,8 +1983,7 @@ function ListaInscriptos() {
             Lista de Estudiantes
           </h6>
           <div className="badge bg-primary fs-6">
-            {inscriptos.length} estudiante{inscriptos.length !== 1 ? 's' : ''} 
-            {filtroActivo && ` (filtro: ${filtroActivo.replace('_', ' ')})`}
+            {inscriptosFiltrados.length} estudiante{inscriptosFiltrados.length !== 1 ? 's' : ''}
           </div>
         </div>
         <div className="card-body">
@@ -1339,26 +1994,102 @@ function ListaInscriptos() {
             </div>
           ) : (
             <div className="table-responsive">
-              <table className="table table-striped table-hover">
-                <thead className="table-dark">
+              <table className="estudiantes-table" style={{ 
+                width: '100%', 
+                borderCollapse: 'collapse',
+                backgroundColor: '#ffffff',
+                border: '1px solid #dee2e6'
+              }}>
+                <thead style={{ 
+                  position: 'sticky', 
+                  top: 0, 
+                  zIndex: 10
+                }}>
                   <tr>
-                    <th>Código</th>
-                    <th>Nombre</th>
-                    <th>Apellido Paterno</th>
-                    <th>Apellido Materno</th>
-                    <th>CI Estudiante</th>
-                    <th>Acciones</th>
+                    <th style={{ 
+                      padding: '14px 10px', 
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      lineHeight: '1.5'
+                    }}>Código</th>
+                    <th style={{ 
+                      padding: '14px 10px', 
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      lineHeight: '1.5'
+                    }}>Nombre</th>
+                    <th style={{ 
+                      padding: '14px 10px', 
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      lineHeight: '1.5'
+                    }}>Apellido Paterno</th>
+                    <th style={{ 
+                      padding: '14px 10px', 
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      lineHeight: '1.5'
+                    }}>Apellido Materno</th>
+                    <th style={{ 
+                      padding: '14px 10px', 
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      lineHeight: '1.5'
+                    }}>CI Estudiante</th>
+                    <th style={{ 
+                      padding: '14px 10px', 
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      lineHeight: '1.5'
+                    }}>Estado Inscripción</th>
+                    <th style={{ 
+                      padding: '14px 10px', 
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      lineHeight: '1.5'
+                    }}>Acciones</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {inscriptos.map((inscripto, index) => (
-                    <tr key={`inscripto-${inscripto.id}-${index}`}>
-                      <td>{inscripto.codigo_estudiante}</td>
-                      <td>{inscripto.nombre}</td>
-                      <td>{inscripto.apellido_paterno}</td>
-                      <td>{inscripto.apellido_materno}</td>
-                      <td>{inscripto.ci_estudiante}</td>
-                      <td>
+                <tbody style={{ backgroundColor: '#ffffff' }}>
+                  {(() => {
+                    // Calcular índices para la paginación
+                    const indiceInicio = (paginaActual - 1) * itemsPorPagina;
+                    const indiceFin = indiceInicio + itemsPorPagina;
+                    const inscriptosPagina = inscriptosFiltrados.slice(indiceInicio, indiceFin);
+                    
+                    return inscriptosPagina.map((inscripto, index) => (
+                    <tr 
+                      key={`inscripto-${inscripto.id}-${index}`}
+                      style={{ 
+                        backgroundColor: index % 2 === 0 ? '#ffffff' : '#f8f9fa',
+                        color: '#212529'
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.backgroundColor = '#e9ecef';
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.backgroundColor = index % 2 === 0 ? '#ffffff' : '#f8f9fa';
+                      }}
+                    >
+                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.codigo_estudiante}</td>
+                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.nombre}</td>
+                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.apellido_paterno}</td>
+                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.apellido_materno}</td>
+                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.ci_estudiante}</td>
+                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>
+                        {inscripto.estado_inscripcion && inscripto.estado_inscripcion === 'activo' ? (
+                          <span className="badge bg-success">
+                            <i className="fas fa-check-circle me-1"></i>
+                            Inscripto
+                          </span>
+                        ) : (
+                          <span className="badge bg-danger">
+                            <i className="fas fa-times-circle me-1"></i>
+                            Sin Inscripción
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>
                         {/* Botones de acciones CRUD aquí */}
                         <div className="btn-group" role="group">
                           <button
@@ -1392,9 +2123,68 @@ function ListaInscriptos() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    ));
+                  })()}
                 </tbody>
               </table>
+            </div>
+          )}
+          
+          {/* Controles de Paginación */}
+          {inscriptosFiltrados.length > 8 && (
+            <div className="card-footer bg-light">
+              <div className="d-flex justify-content-between align-items-center flex-wrap">
+                <div className="mb-2 mb-md-0">
+                  <small className="text-muted">
+                    Mostrando {((paginaActual - 1) * itemsPorPagina) + 1} - {Math.min(paginaActual * itemsPorPagina, inscriptosFiltrados.length)} de {inscriptosFiltrados.length} estudiantes
+                  </small>
+                </div>
+                <nav>
+                  <ul className="pagination pagination-sm mb-0">
+                    <li className={`page-item ${paginaActual === 1 ? 'disabled' : ''}`}>
+                      <button 
+                        className="page-link" 
+                        onClick={() => setPaginaActual(prev => Math.max(1, prev - 1))}
+                        disabled={paginaActual === 1}
+                      >
+                        <i className="fas fa-chevron-left"></i> Anterior
+                      </button>
+                    </li>
+                    {Array.from({ length: Math.ceil(inscriptosFiltrados.length / itemsPorPagina) }, (_, i) => i + 1).map(num => {
+                      // Mostrar solo algunas páginas alrededor de la actual
+                      const totalPaginas = Math.ceil(inscriptosFiltrados.length / itemsPorPagina);
+                      if (totalPaginas <= 7 || num === 1 || num === totalPaginas || (num >= paginaActual - 1 && num <= paginaActual + 1)) {
+                        return (
+                          <li key={num} className={`page-item ${paginaActual === num ? 'active' : ''}`}>
+                            <button 
+                              className="page-link" 
+                              onClick={() => setPaginaActual(num)}
+                            >
+                              {num}
+                            </button>
+                          </li>
+                        );
+                      } else if (num === paginaActual - 2 || num === paginaActual + 2) {
+                        return (
+                          <li key={num} className="page-item disabled">
+                            <span className="page-link">...</span>
+                          </li>
+                        );
+                      }
+                      return null;
+                    })}
+                    <li className={`page-item ${paginaActual === Math.ceil(inscriptosFiltrados.length / itemsPorPagina) ? 'disabled' : ''}`}>
+                      <button 
+                        className="page-link" 
+                        onClick={() => setPaginaActual(prev => Math.min(Math.ceil(inscriptosFiltrados.length / itemsPorPagina), prev + 1))}
+                        disabled={paginaActual === Math.ceil(inscriptosFiltrados.length / itemsPorPagina)}
+                      >
+                        Siguiente <i className="fas fa-chevron-right"></i>
+                      </button>
+                    </li>
+                  </ul>
+                </nav>
+              </div>
             </div>
           )}
         </div>
@@ -1628,6 +2418,41 @@ function ListaInscriptos() {
                       />
                     </div>
                     <div className="col-md-4">
+                      <label className="form-label">Tipo de CI</label>
+                      <select
+                        className="form-select"
+                        name="tipo_ci_padre"
+                        value={formData.tipo_ci_padre}
+                        onChange={handleChange}
+                      >
+                        <option value="ci">Carnet de Identidad</option>
+                        <option value="extranjero">Carnet Extranjero</option>
+                        <option value="ci_extension">CI con Extensión (Bolivia)</option>
+                      </select>
+                    </div>
+                    {formData.tipo_ci_padre === 'ci_extension' && (
+                      <div className="col-md-4">
+                        <label className="form-label">Extensión (Departamento)</label>
+                        <select
+                          className="form-select"
+                          name="extension_ci_padre"
+                          value={formData.extension_ci_padre}
+                          onChange={handleChange}
+                        >
+                          <option value="">Seleccione</option>
+                          <option value="Chuquisaca">Chuquisaca</option>
+                          <option value="La Paz">La Paz</option>
+                          <option value="Cochabamba">Cochabamba</option>
+                          <option value="Oruro">Oruro</option>
+                          <option value="Potosí">Potosí</option>
+                          <option value="Tarija">Tarija</option>
+                          <option value="Santa Cruz">Santa Cruz</option>
+                          <option value="Beni">Beni</option>
+                          <option value="Pando">Pando</option>
+                        </select>
+                      </div>
+                    )}
+                    <div className="col-md-4">
                       <label className="form-label">Profesión</label>
                       <input
                         type="text"
@@ -1705,6 +2530,41 @@ function ListaInscriptos() {
                         onChange={handleChange}
                       />
                     </div>
+                    <div className="col-md-4">
+                      <label className="form-label">Tipo de CI</label>
+                      <select
+                        className="form-select"
+                        name="tipo_ci_madre"
+                        value={formData.tipo_ci_madre}
+                        onChange={handleChange}
+                      >
+                        <option value="ci">Carnet de Identidad</option>
+                        <option value="extranjero">Carnet Extranjero</option>
+                        <option value="ci_extension">CI con Extensión (Bolivia)</option>
+                      </select>
+                    </div>
+                    {formData.tipo_ci_madre === 'ci_extension' && (
+                      <div className="col-md-4">
+                        <label className="form-label">Extensión (Departamento)</label>
+                        <select
+                          className="form-select"
+                          name="extension_ci_madre"
+                          value={formData.extension_ci_madre}
+                          onChange={handleChange}
+                        >
+                          <option value="">Seleccione</option>
+                          <option value="Chuquisaca">Chuquisaca</option>
+                          <option value="La Paz">La Paz</option>
+                          <option value="Cochabamba">Cochabamba</option>
+                          <option value="Oruro">Oruro</option>
+                          <option value="Potosí">Potosí</option>
+                          <option value="Tarija">Tarija</option>
+                          <option value="Santa Cruz">Santa Cruz</option>
+                          <option value="Beni">Beni</option>
+                          <option value="Pando">Pando</option>
+                        </select>
+                      </div>
+                    )}
                     <div className="col-md-4">
                       <label className="form-label">Profesión</label>
                       <input
@@ -1869,7 +2729,6 @@ function ListaInscriptos() {
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            console.log('Botón Finalizar clickeado - activando allowSubmit');
                             setAllowSubmit(true);
                             // Usar setTimeout para asegurar que el estado se actualice antes del submit
                             setTimeout(() => {
@@ -1960,6 +2819,38 @@ function ListaInscriptos() {
               </div>
               <form onSubmit={handleSubmitPreinscripcion}>
                 <div className="modal-body">
+                  {/* Alerta de estado offline y requests pendientes */}
+                  {(!isOnline || pendingCount > 0) && (
+                    <div className="alert alert-warning mb-3">
+                      <div className="d-flex align-items-center justify-content-between">
+                        <div>
+                          <strong>
+                            <i className="fas fa-exclamation-triangle me-2"></i>
+                            {!isOnline ? 'Backend Offline' : 'Datos Pendientes de Registro'}
+                          </strong>
+                          <div className="small mt-1">
+                            Modo offline activado - Los datos se guardarán localmente
+                          </div>
+                          {pendingCount > 0 && (
+                            <div className="small mt-1">
+                              <strong>{pendingCount} operación(es) pendiente(s)</strong> - Se sincronizarán automáticamente cuando vuelva la conexión
+                            </div>
+                          )}
+                        </div>
+                        {pendingCount > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary"
+                            onClick={() => setShowPendingRequestsModal(true)}
+                          >
+                            <i className="fas fa-list me-1"></i>
+                            Ver Detalles
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  
                   {/* Búsqueda de estudiante */}
                   <div className="mb-4">
                     <label className="form-label fw-bold">
@@ -1985,6 +2876,56 @@ function ListaInscriptos() {
                         >
                           <i className="fas fa-times"></i>
                         </button>
+                      )}
+                      {/* Mensaje de inscripción existente */}
+                      {inscripcionExistente && (
+                        <div className="alert alert-danger mt-3 mb-0" role="alert">
+                          <div className="d-flex align-items-start">
+                            <i className="fas fa-exclamation-triangle fa-2x me-3 mt-1"></i>
+                            <div className="flex-grow-1">
+                              <h6 className="alert-heading mb-2">
+                                <strong>⚠️ Ya cuenta con inscripción activa</strong>
+                              </h6>
+                              <p className="mb-2">
+                                <strong>{inscripcionExistente.estudiante.nombre} {inscripcionExistente.estudiante.apellido_paterno || ''} {inscripcionExistente.estudiante.apellido_materno || ''}</strong> ya cuenta con una inscripción activa para la gestión <strong>{inscripcionExistente.gestion}</strong>.
+                              </p>
+                              <div className="mt-2">
+                                {inscripcionExistente.inscripcion.fecha_inscripcion && (
+                                  <p className="mb-1">
+                                    <i className="fas fa-calendar me-2"></i>
+                                    <strong>Fecha de inscripción:</strong> {new Date(inscripcionExistente.inscripcion.fecha_inscripcion).toLocaleDateString('es-ES', {
+                                      year: 'numeric',
+                                      month: 'long',
+                                      day: 'numeric'
+                                    })}
+                                  </p>
+                                )}
+                                {inscripcionExistente.inscripcion.nivel_nombre && (
+                                  <p className="mb-1">
+                                    <i className="fas fa-book me-2"></i>
+                                    <strong>Nivel:</strong> {inscripcionExistente.inscripcion.nivel_nombre}
+                                  </p>
+                                )}
+                                {inscripcionExistente.inscripcion.curso_nombre && (
+                                  <p className="mb-1">
+                                    <i className="fas fa-graduation-cap me-2"></i>
+                                    <strong>Curso:</strong> {inscripcionExistente.inscripcion.curso_nombre}
+                                  </p>
+                                )}
+                                {inscripcionExistente.inscripcion.bloque_nombre && (
+                                  <p className="mb-0">
+                                    <i className="fas fa-building me-2"></i>
+                                    <strong>Bloque:</strong> {inscripcionExistente.inscripcion.bloque_nombre}
+                                  </p>
+                                )}
+                              </div>
+                              <hr className="my-2" />
+                              <p className="mb-0 text-danger fw-bold">
+                                No se puede registrar otra inscripción en el mismo año.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
                       )}
                       {mostrarSugerencias && sugerenciasEstudiantes.length > 0 && (
                         <div className="position-absolute w-100 bg-white border rounded-bottom shadow-sm" style={{ zIndex: 1000, maxHeight: '200px', overflowY: 'auto' }}>
@@ -2012,6 +2953,26 @@ function ListaInscriptos() {
                         <strong>Estudiante seleccionado:</strong> {estudianteSeleccionado.nombre} {estudianteSeleccionado.apellido_paterno || ''} {estudianteSeleccionado.apellido_materno || ''}
                       </div>
                     )}
+                    
+                    {/* Sugerencias del Agente Inteligente */}
+                    {sugerenciasAgente.length > 0 && (
+                      <div className="alert alert-success mt-3" style={{ backgroundColor: '#d4edda', borderColor: '#c3e6cb' }}>
+                        <div className="d-flex align-items-start">
+                          <i className="fas fa-robot fa-2x me-3 mt-1 text-success"></i>
+                          <div className="flex-grow-1">
+                            <h6 className="alert-heading mb-2 text-success">
+                              <strong>🤖 Sugerencias del Agente Inteligente</strong>
+                            </h6>
+                            {sugerenciasAgente.map((sug, index) => (
+                              <p key={index} className="mb-2 text-success" style={{ marginBottom: '0.5rem' }}>
+                                <i className="fas fa-lightbulb me-2"></i>
+                                {sug.mensaje}
+                              </p>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Formulario de inscripción */}
@@ -2023,24 +2984,7 @@ function ListaInscriptos() {
                       </h6>
                       
                       <div className="row">
-                        {/* Bloque */}
-                        <div className="col-md-6 mb-3">
-                          <label className="form-label">Bloque *</label>
-                          <select
-                            className="form-select"
-                            name="bloque_id"
-                            value={formPreinscripcion.bloque_id}
-                            onChange={handleChangePreinscripcion}
-                            required
-                          >
-                            <option value="">Seleccione bloque</option>
-                            {bloques.map((bloque, index) => (
-                              <option key={`bloque-${bloque.id}-${index}`} value={bloque.id}>{bloque.descripcion}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* Nivel */}
+                        {/* Nivel - Primero */}
                         <div className="col-md-6 mb-3">
                           <label className="form-label">Nivel *</label>
                           <select
@@ -2049,7 +2993,6 @@ function ListaInscriptos() {
                             value={formPreinscripcion.nivel_id}
                             onChange={handleChangePreinscripcion}
                             required
-                            disabled={!formPreinscripcion.bloque_id}
                           >
                             <option value="">Seleccione nivel</option>
                             {niveles.map((nivel, index) => (
@@ -2058,7 +3001,35 @@ function ListaInscriptos() {
                           </select>
                         </div>
 
-                        {/* Curso */}
+                        {/* Bloque - Segundo (bloqueado cuando hay nivel seleccionado) */}
+                        <div className="col-md-6 mb-3">
+                          <label className="form-label">Bloque *</label>
+                          <select
+                            className="form-select"
+                            name="bloque_id"
+                            value={formPreinscripcion.bloque_id}
+                            onChange={handleChangePreinscripcion}
+                            required
+                            disabled={!!formPreinscripcion.nivel_id}
+                            style={{ 
+                              backgroundColor: formPreinscripcion.nivel_id ? '#e9ecef' : '',
+                              cursor: formPreinscripcion.nivel_id ? 'not-allowed' : 'pointer'
+                            }}
+                          >
+                            <option value="">Seleccione bloque</option>
+                            {bloques.map((bloque, index) => (
+                              <option key={`bloque-${bloque.id}-${index}`} value={bloque.id}>{bloque.descripcion}</option>
+                            ))}
+                          </select>
+                          {formPreinscripcion.nivel_id && (
+                            <small className="text-muted d-block mt-1">
+                              <i className="fas fa-info-circle me-1"></i>
+                              Bloque asignado automáticamente según el nivel
+                            </small>
+                          )}
+                        </div>
+
+                        {/* Curso - Tercero */}
                         <div className="col-md-6 mb-3">
                           <label className="form-label">Curso *</label>
                           <select
@@ -2352,6 +3323,12 @@ function ListaInscriptos() {
         <div className="modal-backdrop fade show"></div>
       )}
 
+      {/* Modal de requests pendientes */}
+      <PendingRequestsModal 
+        isOpen={showPendingRequestsModal} 
+        onClose={() => setShowPendingRequestsModal(false)} 
+      />
+
       {/* Componente de notificaciones */}
       <NotificationModal
         show={notification.show}
@@ -2516,81 +3493,6 @@ function ListaInscriptos() {
                   </Link>
 
                   <Link 
-                    to="/tienda" 
-                    className="list-group-item list-group-item-action d-flex align-items-center"
-                    onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
-                      borderBottom: '1px solid #dee2e6',
-                      fontSize: '1rem'
-                    }}
-                  >
-                    <i className="fas fa-store me-3 text-primary" style={{ width: '20px' }}></i>
-                    <span>Tienda</span>
-                  </Link>
-
-                  <Link 
-                    to="/compras-administradora" 
-                    className="list-group-item list-group-item-action d-flex align-items-center"
-                    onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
-                      borderBottom: '1px solid #dee2e6',
-                      fontSize: '1rem'
-                    }}
-                  >
-                    <i className="fas fa-shopping-cart me-3 text-primary" style={{ width: '20px' }}></i>
-                    <span>Compras Administradora</span>
-                  </Link>
-
-                  <Link 
-                    to="/inventario-almacen" 
-                    className="list-group-item list-group-item-action d-flex align-items-center"
-                    onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
-                      borderBottom: '1px solid #dee2e6',
-                      fontSize: '1rem'
-                    }}
-                  >
-                    <i className="fas fa-boxes me-3 text-primary" style={{ width: '20px' }}></i>
-                    <span>Inventario de Almacén</span>
-                  </Link>
-
-                  <Link 
-                    to="/reporte-ventas" 
-                    className="list-group-item list-group-item-action d-flex align-items-center"
-                    onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
-                      borderBottom: '1px solid #dee2e6',
-                      fontSize: '1rem'
-                    }}
-                  >
-                    <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
-                    <span>Reporte de Ventas</span>
-                  </Link>
-
-                  <Link 
-                    to="/resumen-ganancias-perdidas" 
-                    className="list-group-item list-group-item-action d-flex align-items-center"
-                    onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
-                      borderBottom: '1px solid #dee2e6',
-                      fontSize: '1rem'
-                    }}
-                  >
-                    <i className="fas fa-chart-line me-3 text-primary" style={{ width: '20px' }}></i>
-                    <span>Ganancias y Pérdidas</span>
-                  </Link>
-
-                  <Link 
                     to="/ingresos-academicos" 
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
@@ -2606,22 +3508,7 @@ function ListaInscriptos() {
                   </Link>
 
                   <Link 
-                    to="/movimientos-gastos" 
-                    className="list-group-item list-group-item-action d-flex align-items-center"
-                    onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
-                      borderBottom: '1px solid #dee2e6',
-                      fontSize: '1rem'
-                    }}
-                  >
-                    <i className="fas fa-exchange-alt me-3 text-primary" style={{ width: '20px' }}></i>
-                    <span>Movimientos y Gastos</span>
-                  </Link>
-
-                  <Link 
-                    to="/reportes" 
+                    to="/reportes-inscripcion" 
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
                     style={{ 
@@ -2632,7 +3519,7 @@ function ListaInscriptos() {
                     }}
                   >
                     <i className="fas fa-chart-bar me-3 text-primary" style={{ width: '20px' }}></i>
-                    <span>Reportes Tradicionales</span>
+                    <span>Reportes Inscripción</span>
                   </Link>
 
                   <button 

@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { getApiUrl } from '../../../config/apiConfig';
+import AuthService from '../../../services/authService';
 
 const Reportes = () => {
   const [estudiantes, setEstudiantes] = useState([]);
@@ -17,7 +19,6 @@ const Reportes = () => {
   ];
 
   useEffect(() => {
-    console.log('useEffect ejecutado - filtroAnio:', filtroAnio, 'filtroEstadoCompromiso:', filtroEstadoCompromiso);
     cargarDatos();
   }, [filtroAnio, filtroEstadoCompromiso]);
 
@@ -27,7 +28,9 @@ const Reportes = () => {
       setError(null);
       
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://${window.location.hostname}:3001/api/reporte-pagos-estudiantes?anio=${filtroAnio}&estado_compromiso=${filtroEstadoCompromiso}`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/reporte-pagos-estudiantes', user?.rol);
+      const response = await fetch(`${apiUrl}/reporte-pagos-estudiantes?anio=${filtroAnio}&estado_compromiso=${filtroEstadoCompromiso}`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
@@ -40,24 +43,7 @@ const Reportes = () => {
       const data = await response.json();
       
       if (data.ok) {
-        console.log('=== DEPURACIÓN REPORTES ===');
-        console.log('Datos recibidos del backend:', data.estudiantes);
-        console.log('Cantidad total de estudiantes recibidos:', data.estudiantes.length);
-        
-        const carmenData = data.estudiantes.filter(e => e.nombre.includes('Carmen'));
-        console.log('Registros de Carmen encontrados:', carmenData.length);
-        console.log('Detalles de Carmen:', carmenData.map(c => ({
-          id: c.id,
-          compromiso_id: c.compromiso_id,
-          nombre: c.nombre,
-          nivel: c.nivel,
-          estado_compromiso: c.estado_compromiso,
-          anio_inscripcion: c.anio_inscripcion
-        })));
-        
-        console.log('Estado anterior de estudiantes:', estudiantes.length);
         setEstudiantes(data.estudiantes);
-        console.log('=== FIN DEPURACIÓN ===');
       } else {
         throw new Error(data.message || 'Error al cargar datos');
       }
@@ -357,6 +343,7 @@ const Reportes = () => {
                     value={filtroAnio} 
                     onChange={(e) => setFiltroAnio(e.target.value)}
                   >
+                    <option value="todos">Todos los años</option>
                     <option value="2026">2026</option>
                     <option value="2025">2025</option>
                     <option value="2024">2024</option>

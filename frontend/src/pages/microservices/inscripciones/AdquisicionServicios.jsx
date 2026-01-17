@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import logo from '../../../assets/img/logo.jpg';
+import { getApiUrl } from '../../../config/apiConfig';
+import AuthService from '../../../services/authService';
 
-const API_URL = `http://${window.location.hostname}:3001/api`;
+const MESES_NOMBRES = {
+  1: 'Enero', 2: 'Febrero', 3: 'Marzo', 4: 'Abril', 5: 'Mayo', 6: 'Junio',
+  7: 'Julio', 8: 'Agosto', 9: 'Septiembre', 10: 'Octubre', 11: 'Noviembre', 12: 'Diciembre'
+};
 
 function AdquisicionServicios() {
   const [q, setQ] = useState('');
@@ -18,25 +26,131 @@ function AdquisicionServicios() {
   const [payForm, setPayForm] = useState({ forma_pago: 'efectivo', numero_comprobante: '', nit_ci: '', fecha_pago: new Date().toISOString().split('T')[0], pagar_todos: false });
   const [pagando, setPagando] = useState(false);
 
+  // Función para generar PDF del pago de servicio
+  const generarPDFPagoServicio = (pagoData, servicioItem, estudianteData) => {
+    const doc = new jsPDF();
+    const img = new window.Image();
+    img.src = logo;
+    img.onload = function() {
+      // Logo centrado arriba
+      doc.addImage(img, 'JPEG', 80, 5, 50, 20);
+      
+      // Título
+      doc.setFontSize(16);
+      doc.text('Comprobante de Pago de Servicio', 105, 32, { align: 'center' });
+      
+      // Información del comprobante
+      doc.setFontSize(11);
+      doc.text(`Fecha de emisión: ${new Date().toLocaleDateString('es-BO')}`, 14, 40);
+      doc.text(`Fecha de pago: ${pagoData.fecha_pago ? new Date(pagoData.fecha_pago).toLocaleDateString('es-BO') : new Date().toLocaleDateString('es-BO')}`, 14, 47);
+      
+      // Información del estudiante
+      doc.text(`Estudiante: ${estudianteData.nombre} ${estudianteData.apellido_paterno || ''} ${estudianteData.apellido_materno || ''}`.trim(), 14, 54);
+      doc.text(`CI: ${estudianteData.ci_estudiante || 'No especificado'}`, 14, 61);
+      
+      // Información del servicio
+      doc.setFontSize(12);
+      doc.text('Detalle del Servicio:', 14, 70);
+      doc.setFontSize(11);
+      doc.text(`Servicio: ${servicioItem.servicio_descripcion || 'No especificado'}`, 14, 77);
+      doc.text(`Mes: ${MESES_NOMBRES[servicioItem.mes_inicio] || servicioItem.mes_inicio}`, 14, 84);
+      doc.text(`Año: ${servicioItem.anio || new Date().getFullYear()}`, 14, 91);
+      
+      // Información del pago
+      doc.setFontSize(10);
+      doc.text(`N° Comprobante: ${pagoData.numero_comprobante || 'No especificado'}`, 14, 98);
+      doc.text(`CI del pagador: ${pagoData.nit_ci || 'No especificado'}`, 120, 98);
+      doc.text(`Forma de pago: ${pagoData.forma_pago ? pagoData.forma_pago.toUpperCase() : 'EFECTIVO'}`, 14, 105);
+      
+      // Monto
+      doc.setFontSize(13);
+      doc.text('Resumen de la transacción', 14, 115);
+      doc.setFontSize(11);
+      
+      // Tabla de resumen
+      autoTable(doc, {
+        startY: 120,
+        head: [['Concepto', 'Detalle', 'Monto (Bs)']],
+        body: [[
+          'Pago de Servicio',
+          `${servicioItem.servicio_descripcion || 'Servicio'} - ${MESES_NOMBRES[servicioItem.mes_inicio] || servicioItem.mes_inicio} ${servicioItem.anio || new Date().getFullYear()}`,
+          `Bs ${Number(servicioItem.monto_mensual || 0).toFixed(2)}`
+        ]],
+        theme: 'grid',
+        styles: { fontSize: 11 },
+        headStyles: { fillColor: [28, 167, 69] },
+        columnStyles: {
+          0: { cellWidth: 50 },
+          1: { cellWidth: 100 },
+          2: { cellWidth: 40, halign: 'right' }
+        }
+      });
+      
+      // Total
+      const totalY = doc.lastAutoTable.finalY + 10;
+      doc.setFontSize(12);
+      doc.setFont(undefined, 'bold');
+      doc.text(`Total: Bs ${Number(servicioItem.monto_mensual || 0).toFixed(2)}`, 150, totalY, { align: 'right' });
+      doc.setFont(undefined, 'normal');
+      
+      // Sección de firmas
+      const firmasY = totalY + 20;
+      doc.setFontSize(12);
+      doc.text('Firmas:', 14, firmasY);
+      
+      // Crear dos columnas para las firmas
+      const columna1X = 20;
+      const columna2X = 110;
+      const firmaLineaY = firmasY + 15;
+      const firmaTextoY = firmasY + 25;
+      
+      // Líneas para firmas
+      doc.setLineWidth(0.5);
+      doc.line(columna1X, firmaLineaY, columna1X + 70, firmaLineaY); // Línea firma encargado
+      doc.line(columna2X, firmaLineaY, columna2X + 70, firmaLineaY); // Línea firma responsable
+      
+      // Texto debajo de las líneas
+      doc.setFontSize(10);
+      doc.text('Firma del encargado', columna1X + 15, firmaTextoY);
+      doc.text('Firma del responsable', columna2X + 10, firmaTextoY);
+      
+      // Agregar CI del pagador debajo de la firma del responsable
+      if (pagoData.nit_ci) {
+        doc.setFontSize(9);
+        doc.text(`CI: ${pagoData.nit_ci}`, columna2X + 20, firmaTextoY + 8);
+      }
+      
+      // Guardar PDF
+      const nombreArchivo = `comprobante_servicio_${estudianteData.nombre}_${servicioItem.servicio_descripcion?.replace(/\s+/g, '_')}_${servicioItem.mes_inicio}_${servicioItem.anio}.pdf`;
+      doc.save(nombreArchivo);
+    };
+  };
+
   const token = localStorage.getItem('token');
 
   // Carga inicial de estudiantes (búsqueda básica) y filtrado en el cliente, igual que Preinscripción
   const cargarEstudiantesBasicos = async () => {
     try {
-      const res = await fetch(`${API_URL}/estudiantes/busqueda-basica`, { headers: { 'Authorization': `Bearer ${token}` } });
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/estudiantes/busqueda-basica', user?.rol);
+      const res = await fetch(`${apiUrl}/estudiantes/busqueda-basica`, { headers: { 'Authorization': `Bearer ${token}` } });
       const data = await res.json();
       if (Array.isArray(data)) setEstudiantesBasicos(data);
     } catch (_) {}
   };
 
   const cargarServicios = async () => {
-    const res = await fetch(`${API_URL}/servicios`, { headers: { 'Authorization': `Bearer ${token}` } });
+    const user = AuthService.getUser();
+    const apiUrl = getApiUrl('/servicios', user?.rol);
+    const res = await fetch(`${apiUrl}/servicios`, { headers: { 'Authorization': `Bearer ${token}` } });
     const data = await res.json();
     setServicios(Array.isArray(data) ? data : []);
   };
 
   const cargarAdquisiciones = async (estudianteId) => {
-    const res = await fetch(`${API_URL}/servicios-estudiante/${estudianteId}`, { headers: { 'Authorization': `Bearer ${token}` } });
+    const user = AuthService.getUser();
+    const apiUrl = getApiUrl('/servicios-estudiante', user?.rol);
+    const res = await fetch(`${apiUrl}/servicios-estudiante/${estudianteId}`, { headers: { 'Authorization': `Bearer ${token}` } });
     const data = await res.json();
     setAdquisiciones(Array.isArray(data) ? data : []);
   };
@@ -65,7 +179,7 @@ function AdquisicionServicios() {
 
   return (
     <div className="container py-4">
-      <h2 className="mb-3">Adquisición de Servicios</h2>
+      <h2 className="mb-3">Apoyo Escolar</h2>
 
       {/* Buscador */}
       <div className="card mb-3 p-3">
@@ -168,7 +282,9 @@ function AdquisicionServicios() {
                                 }}>Pagar</button>
                                 <button className="btn btn-sm btn-outline-danger" onClick={async () => {
                                   if (!window.confirm('¿Anular este servicio?')) return;
-                                  const resp = await fetch(`${API_URL}/servicios-estudiante/${a.id}/anular`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({ motivo: 'Anulado por administrador' }) });
+                                  const user = AuthService.getUser();
+                                  const apiUrl = getApiUrl('/servicios-estudiante', user?.rol);
+                                  const resp = await fetch(`${apiUrl}/servicios-estudiante/${a.id}/anular`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({ motivo: 'Anulado por administrador' }) });
                                   if (resp.ok) cargarAdquisiciones(estudiante.id);
                                 }}>Anular</button>
                               </>
@@ -253,7 +369,9 @@ function AdquisicionServicios() {
                       mes_fin: Number(m),
                       monto_mensual: parseFloat(form.monto_mensual)
                     }));
-                    await Promise.all(payloads.map(p => fetch(`${API_URL}/servicios-estudiante`, {
+                    const user = AuthService.getUser();
+                    const apiUrl = getApiUrl('/servicios-estudiante', user?.rol);
+                    await Promise.all(payloads.map(p => fetch(`${apiUrl}/servicios-estudiante`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                       body: JSON.stringify(p)
@@ -318,8 +436,12 @@ function AdquisicionServicios() {
                   try {
                     setPagando(true);
                     const toPay = payForm.pagar_todos ? (payContext.itemsGrupo || []).filter(x => x.estado === 'activo' && !x.pagado) : [payContext.item];
+                    const pagosExitosos = [];
+                    
                     for (const it of toPay) {
-                      const resp = await fetch(`${API_URL}/servicios-estudiante/${it.id}/pagar`, {
+                      const user = AuthService.getUser();
+                      const apiUrl = getApiUrl('/servicios-estudiante', user?.rol);
+                      const resp = await fetch(`${apiUrl}/servicios-estudiante/${it.id}/pagar`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                         body: JSON.stringify({
@@ -330,7 +452,26 @@ function AdquisicionServicios() {
                         })
                       });
                       if (!resp.ok) throw new Error('No se pudo registrar el pago');
+                      pagosExitosos.push(it);
                     }
+                    
+                    // Generar PDF para cada pago exitoso
+                    if (pagosExitosos.length > 0) {
+                      // Si se pagaron múltiples servicios, generar un PDF por cada uno
+                      pagosExitosos.forEach((itemPagado) => {
+                        generarPDFPagoServicio(
+                          {
+                            fecha_pago: payForm.fecha_pago,
+                            forma_pago: payForm.forma_pago,
+                            numero_comprobante: payForm.numero_comprobante,
+                            nit_ci: payForm.nit_ci
+                          },
+                          itemPagado,
+                          estudiante
+                        );
+                      });
+                    }
+                    
                     setShowPayModal(false);
                     cargarAdquisiciones(estudiante.id);
                   } catch (e) {

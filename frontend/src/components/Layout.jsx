@@ -57,15 +57,6 @@ function Layout() {
                 </Link>
               </li>
 
-              {hasAccess(['Tienda']) && (
-                <li className="nav-item">
-                  <Link to="/tienda" className="nav-link">
-                    <i className="fas fa-store"></i>
-                    <p>Tienda</p>
-                  </Link>
-                </li>
-              )}
-
               {hasAccess(['administrador', 'director']) && (
                 <li className="nav-item">
                   <Link to="/usuarios" className="nav-link">
@@ -74,82 +65,6 @@ function Layout() {
                   </Link>
                 </li>
               )}
-
-              {/* GESTIÓN PRODUCTOS - Nuevo menú desplegable */}
-              <li className="nav-item">
-                <a data-bs-toggle="collapse" href="#gestion-productos" className="collapsed" aria-expanded="false">
-                  <i className="fas fa-shopping-cart"></i>
-                  <p>Gestión Productos</p>
-                  <span className="caret"></span>
-                </a>
-                <div className="collapse" id="gestion-productos">
-                  <ul className="nav nav-collapse">
-                    {hasAccess(['administrador', 'director']) && (
-                      <li>
-                        <Link to="/almacenes">
-                          <span className="sub-item">Almacén</span>
-                        </Link>
-                      </li>
-                    )}
-                    
-                    {hasAccess(['administrador', 'Tienda']) && (
-                      <li>
-                        <Link to="/productos">
-                          <span className="sub-item">Productos</span>
-                        </Link>
-                      </li>
-                    )}
-                    
-                    <li>
-                      <Link to="/movimientos-gastos">
-                        <span className="sub-item">Movimientos Gastos</span>
-                      </Link>
-                    </li>
-                  </ul>
-                </div>
-              </li>
-
-              <li className="nav-item">
-                <a data-bs-toggle="collapse" href="#inventario" className="collapsed" aria-expanded="false">
-                  <i className="fas fa-boxes"></i>
-                  <p>Sistema de Inventario</p>
-                  <span className="caret"></span>
-                </a>
-                <div className="collapse" id="inventario">
-                  <ul className="nav nav-collapse">
-                    {hasAccess(['administrador']) && (
-                      <li>
-                        <Link to="/compras-administradora">
-                          <span className="sub-item">Compras Administradora</span>
-                        </Link>
-                      </li>
-                    )}
-                    
-                    {hasAccess(['administrador', 'Tienda']) && (
-                      <li>
-                        <Link to="/inventario-almacen">
-                          <span className="sub-item">Inventario de Almacén</span>
-                        </Link>
-                      </li>
-                    )}
-                    
-                    <li>
-                      <Link to="/reportes-ventas-inventario">
-                        <span className="sub-item">Reportes de Ventas</span>
-                      </Link>
-                    </li>
-                    
-                    {hasAccess(['administrador', 'director']) && (
-                      <li>
-                        <Link to="/resumen-ganancias-perdidas">
-                          <span className="sub-item">Ganancias y Pérdidas</span>
-                        </Link>
-                      </li>
-                    )}
-                  </ul>
-                </div>
-              </li>
-
               <li className="nav-item">
                 <a data-bs-toggle="collapse" href="#academico" className="collapsed" aria-expanded="false">
                   <i className="fas fa-graduation-cap"></i>
@@ -186,7 +101,7 @@ function Layout() {
                     {hasAccess(['administrador', 'director']) && (
                       <li>
                         <Link to="/adquisicion-servicios">
-                          <span className="sub-item">Adquisición de Servicios</span>
+                          <span className="sub-item">Apoyo Escolar</span>
                         </Link>
                       </li>
                     )}

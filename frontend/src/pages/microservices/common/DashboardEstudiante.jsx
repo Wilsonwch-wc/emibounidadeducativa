@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { getApiUrl } from '../../../config/apiConfig';
+import AuthService from '../../../services/authService';
 
 function DashboardEstudiante() {
   const [datosEstudiante, setDatosEstudiante] = useState(null);
@@ -29,8 +31,9 @@ function DashboardEstudiante() {
       }
 
       // Obtener datos del estudiante por CI
+      const apiUrl = getApiUrl('/estudiantes', user?.rol);
       const responseEstudiante = await axios.get(
-        `http://localhost:3001/api/estudiantes/buscar-por-ci/${user.ci}`,
+        `${apiUrl}/estudiantes/buscar-por-ci/${user.ci}`,
         {
           headers: { Authorization: `Bearer ${token}` }
         }
@@ -55,8 +58,9 @@ function DashboardEstudiante() {
       const token = localStorage.getItem('token');
       
       // Obtener pagos pendientes (todos los meses del año actual)
+      const apiUrlPagos = getApiUrl('/dashboard/pagos', user?.rol);
       const response = await axios.get(
-        `http://localhost:3001/api/dashboard/pagos-pendientes?anio=2025&todos_los_meses=true`,
+        `${apiUrlPagos}/dashboard/pagos-pendientes?anio=2025&todos_los_meses=true`,
         {
           headers: { Authorization: `Bearer ${token}` }
         }

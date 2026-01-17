@@ -470,12 +470,7 @@ function GestionBloques({ bloques, niveles, cursos, showSuccess, showError, show
                     </div>
                   </div>
                   
-                  <div className="mt-3 pt-3 border-top">
-                    <small className="text-muted">
-                      <i className="fas fa-mouse-pointer me-1"></i>
-                      Haz clic para gestionar niveles y cursos
-                    </small>
-                  </div>
+                  
                 </div>
               </div>
             </div>

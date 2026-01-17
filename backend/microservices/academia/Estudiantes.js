@@ -1,0 +1,1608 @@
+// Función para configurar las rutas de gestión de estudiantes
+function configurarRutasEstudiantes(app, pool, authMiddleware) {
+
+  // ===== ENDPOINTS PARA GESTIÓN DE ESTUDIANTES =====
+
+  // Endpoint específico para búsqueda básica de estudiantes (sin datos de inscripciones)
+  app.get('/api/estudiantes/busqueda-basica', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+               e.ci_estudiante, e.fecha_nacimiento, e.lugar_nacimiento, e.genero, e.direccion,
+               e.nombre_padre, e.apellido_padre, e.ci_padre, 
+               e.nombre_madre, e.apellido_madre, e.ci_madre,
+               e.telefono_domicilio_padre, e.telefono_oficina_padre,
+               e.telefono_domicilio_madre, e.telefono_oficina_madre,
+               e.codigo_estudiante, e.fecha_registro as fecha_creacion
+        FROM estudiantes e
+        WHERE e.estado_id = 1
+        ORDER BY e.apellido_paterno, e.apellido_materno, e.nombre
+      `);
+      
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener estudiantes', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Listar todos los estudiantes con sus inscripciones y filtros
+  app.get('/api/estudiantes', authMiddleware, async (req, res) => {
+    try {
+      const { filtro, anio, incluir_concluidos } = req.query; // Parámetro de filtro, año y opción para incluir concluidos
+      const isAllYears = typeof anio === 'string' && anio.toLowerCase().trim() === 'todos';
+      const anioNum = isAllYears ? new Date().getFullYear() : (parseInt(anio, 10) || new Date().getFullYear());
+      const includeConcluidos = incluir_concluidos === '1' || incluir_concluidos === 'true';
+      const estadoInscCond = includeConcluidos ? "i.estado IN ('activo','concluido')" : "i.estado = 'activo'";
+      const yearCond = isAllYears 
+        ? '1=1'
+        : `((i.gestion_academica IS NOT NULL AND i.gestion_academica = ${anioNum}) OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ${anioNum}))`;
+      
+      let whereCondition = 'e.estado_id = 1';
+      
+      // Aplicar filtros según el parámetro
+      switch(filtro) {
+        case 'con_nivel':
+          whereCondition += ` AND (SELECT i.nivel_id FROM inscripciones i 
+                                   WHERE i.estudiante_id = e.id 
+                                     AND ${estadoInscCond}
+                                     AND ((i.gestion_academica IS NOT NULL AND i.gestion_academica = ${anioNum})
+                                       OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ${anioNum}))
+                                   ORDER BY i.fecha_inscripcion DESC LIMIT 1) IS NOT NULL`;
+          break;
+        case 'sin_nivel':
+          whereCondition += ` AND (SELECT i.nivel_id FROM inscripciones i 
+                                   WHERE i.estudiante_id = e.id 
+                                     AND ${estadoInscCond}
+                                     AND ((i.gestion_academica IS NOT NULL AND i.gestion_academica = ${anioNum})
+                                       OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ${anioNum}))
+                                   ORDER BY i.fecha_inscripcion DESC LIMIT 1) IS NULL`;
+          break;
+        case 'con_curso':
+          whereCondition += ` AND (SELECT i.curso_id FROM inscripciones i 
+                                   WHERE i.estudiante_id = e.id 
+                                     AND ${estadoInscCond}
+                                     AND ((i.gestion_academica IS NOT NULL AND i.gestion_academica = ${anioNum})
+                                       OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ${anioNum}))
+                                   ORDER BY i.fecha_inscripcion DESC LIMIT 1) IS NOT NULL`;
+          break;
+        case 'sin_curso':
+          whereCondition += ` AND (SELECT i.curso_id FROM inscripciones i 
+                                   WHERE i.estudiante_id = e.id 
+                                     AND ${estadoInscCond}
+                                     AND ((i.gestion_academica IS NOT NULL AND i.gestion_academica = ${anioNum})
+                                       OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ${anioNum}))
+                                   ORDER BY i.fecha_inscripcion DESC LIMIT 1) IS NULL`;
+          break;
+        case 'con_compromiso':
+          whereCondition += ' AND ce.id IS NOT NULL';
+          break;
+        case 'sin_compromiso':
+          whereCondition += ' AND ce.id IS NULL';
+          break;
+        case 'compromiso_activo':
+          whereCondition += ' AND ce.estado_compromiso = "activo"';
+          break;
+        case 'compromiso_concluido':
+          whereCondition += ' AND ce.estado_compromiso = "concluido"';
+          break;
+      }
+
+      const [rows] = await pool.query(`
+        SELECT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+               e.ci_estudiante, e.fecha_nacimiento, e.lugar_nacimiento, e.genero, e.direccion,
+               e.nombre_padre, e.apellido_padre, e.ci_padre, 
+               e.nombre_madre, e.apellido_madre, e.ci_madre,
+               e.telefono_domicilio_padre, e.telefono_oficina_padre,
+               e.telefono_domicilio_madre, e.telefono_oficina_madre,
+               e.fecha_registro as fecha_creacion,
+               e.codigo_estudiante,
+               -- Información de la inscripción más reciente
+               (SELECT i.id FROM inscripciones i 
+                 WHERE i.estudiante_id = e.id 
+                   AND ${estadoInscCond}
+                   AND ${yearCond}
+                 ORDER BY i.fecha_inscripcion DESC LIMIT 1) as inscripcion_id,
+               (SELECT i.nivel_id FROM inscripciones i 
+                 WHERE i.estudiante_id = e.id 
+                   AND ${estadoInscCond}
+                   AND ${yearCond}
+                 ORDER BY i.fecha_inscripcion DESC LIMIT 1) as nivel_id,
+               COALESCE((SELECT n.nombre FROM inscripciones i 
+                         LEFT JOIN nivel n ON i.nivel_id = n.id 
+                         WHERE i.estudiante_id = e.id 
+                           AND ${estadoInscCond}
+                           AND ${yearCond}
+                         ORDER BY i.fecha_inscripcion DESC LIMIT 1), 'Sin nivel') AS nivel_nombre,
+               (SELECT i.curso_id FROM inscripciones i 
+                 WHERE i.estudiante_id = e.id 
+                   AND ${estadoInscCond}
+                   AND ${yearCond}
+                 ORDER BY i.fecha_inscripcion DESC LIMIT 1) as curso_id,
+               COALESCE((SELECT c.nombre FROM inscripciones i 
+                         LEFT JOIN curso c ON i.curso_id = c.id 
+                         WHERE i.estudiante_id = e.id 
+                           AND ${estadoInscCond}
+                           AND ${yearCond}
+                         ORDER BY i.fecha_inscripcion DESC LIMIT 1), 'Sin curso') AS curso_nombre,
+               (SELECT i.bloque_id FROM inscripciones i 
+                 WHERE i.estudiante_id = e.id 
+                   AND ${estadoInscCond}
+                   AND ${yearCond}
+                 ORDER BY i.fecha_inscripcion DESC LIMIT 1) as bloque_id,
+               COALESCE((SELECT b.descripcion FROM inscripciones i 
+                         LEFT JOIN bloque b ON i.bloque_id = b.id 
+                         WHERE i.estudiante_id = e.id 
+                           AND ${estadoInscCond}
+                           AND ${yearCond}
+                         ORDER BY i.fecha_inscripcion DESC LIMIT 1), 'Sin bloque') AS bloque_nombre,
+               (SELECT i.turno FROM inscripciones i 
+                 WHERE i.estudiante_id = e.id 
+                   AND ${estadoInscCond}
+                   AND ${yearCond}
+                 ORDER BY i.fecha_inscripcion DESC LIMIT 1) as turno,
+               (SELECT i.fecha_inscripcion FROM inscripciones i 
+                 WHERE i.estudiante_id = e.id 
+                   AND ${estadoInscCond}
+                   AND ${yearCond}
+                 ORDER BY i.fecha_inscripcion DESC LIMIT 1) as fecha_inscripcion,
+               (SELECT i.id_beca FROM inscripciones i 
+                 WHERE i.estudiante_id = e.id 
+                   AND ${estadoInscCond}
+                   AND ${yearCond}
+                 ORDER BY i.fecha_inscripcion DESC LIMIT 1) as id_beca,
+               CASE 
+                 WHEN EXISTS (SELECT 1 FROM inscripciones i 
+                              WHERE i.estudiante_id = e.id 
+                                AND i.estado = 'activo'
+                                AND ${yearCond})
+                 THEN 'activo'
+                 WHEN ${includeConcluidos ? `EXISTS (SELECT 1 FROM inscripciones i 
+                              WHERE i.estudiante_id = e.id 
+                                AND i.estado = 'concluido'
+                                AND ${yearCond})` : 'FALSE'}
+                 THEN 'concluido'
+                 ELSE 'Sin inscripción'
+               END as estado_inscripcion,
+               -- Información del compromiso
+               ce.id as compromiso_id,
+               ce.estado_compromiso,
+               ce.total_general as monto_compromiso,
+               ce.fecha_creacion as fecha_compromiso,
+               ce.observacion as observacion_compromiso,
+               -- Indicadores de estado
+               CASE 
+                 WHEN (SELECT i.nivel_id FROM inscripciones i 
+                        WHERE i.estudiante_id = e.id 
+                          AND i.estado = 'activo'
+                          AND ((i.gestion_academica IS NOT NULL AND i.gestion_academica = ${anioNum})
+                            OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ${anioNum}))
+                        ORDER BY i.fecha_inscripcion DESC LIMIT 1) IS NOT NULL THEN 'Sí' 
+                 ELSE 'No' 
+               END as tiene_nivel,
+               CASE 
+                 WHEN (SELECT i.curso_id FROM inscripciones i 
+                        WHERE i.estudiante_id = e.id 
+                          AND i.estado = 'activo'
+                          AND ((i.gestion_academica IS NOT NULL AND i.gestion_academica = ${anioNum})
+                            OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ${anioNum}))
+                        ORDER BY i.fecha_inscripcion DESC LIMIT 1) IS NOT NULL THEN 'Sí' 
+                 ELSE 'No' 
+               END as tiene_curso,
+               CASE 
+                 WHEN ce.id IS NOT NULL THEN 'Sí' 
+                 ELSE 'No' 
+               END as tiene_compromiso
+        FROM estudiantes e
+        LEFT JOIN compromiso_economico ce ON e.id = ce.id_estudiante
+        WHERE ${whereCondition}
+        ORDER BY e.apellido_paterno, e.apellido_materno, e.nombre, ce.fecha_creacion DESC
+      `);
+      
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener estudiantes', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Obtener un estudiante por ID (seleccionando inscripción por año si se solicita)
+  app.get('/api/estudiantes/:id', async (req, res) => {
+    try {
+      const estudianteId = req.params.id;
+      const anioParam = req.query.anio ? parseInt(req.query.anio, 10) : null;
+
+      let query = `
+        SELECT 
+          e.*, 
+          i.id AS inscripcion_id, 
+          i.nivel_id, n.nombre AS nivel_nombre,
+          i.curso_id, c.nombre AS curso_nombre, 
+          i.bloque_id, b.descripcion AS bloque_nombre,
+          i.turno, i.fecha_inscripcion, i.id_beca, i.estado AS estado_inscripcion
+        FROM estudiantes e
+        LEFT JOIN inscripciones i 
+          ON i.id = (
+            SELECT i2.id FROM inscripciones i2 
+            WHERE i2.estudiante_id = e.id
+              ${anioParam !== null 
+                ? `AND ((i2.gestion_academica IS NOT NULL AND i2.gestion_academica = ?) OR (i2.gestion_academica IS NULL AND YEAR(i2.fecha_inscripcion) = ?))`
+                : `AND i2.estado = 'activo'`}
+            ORDER BY i2.fecha_inscripcion DESC 
+            LIMIT 1
+          )
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        WHERE e.id = ? AND e.estado_id = 1
+      `;
+
+      const params = [];
+      if (anioParam !== null) {
+        params.push(anioParam, anioParam);
+      }
+      params.push(estudianteId);
+
+      const [rows] = await pool.query(query, params);
+
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+      }
+
+      res.json(rows[0]);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener estudiante', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Buscar estudiante por CI de padre o madre
+  app.get('/api/estudiantes/buscar-por-ci-padre/:ci', async (req, res) => {
+    try {
+      const { ci } = req.params;
+      const [rows] = await pool.query(`
+        SELECT e.*, i.id as inscripcion_id, i.nivel_id, n.nombre AS nivel_nombre, 
+               i.curso_id, c.nombre AS curso_nombre, i.bloque_id, b.descripcion AS bloque_nombre, 
+               i.turno, i.fecha_inscripcion, i.id_beca, i.estado as estado_inscripcion
+        FROM estudiantes e
+        LEFT JOIN inscripciones i ON e.id = i.estudiante_id
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        WHERE (e.ci_padre = ? OR e.ci_madre = ?) AND e.estado_id = 1
+        LIMIT 1
+      `, [ci, ci]);
+      
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+      }
+      
+      res.json(rows[0]);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al buscar estudiante', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Buscar estudiante por nombre (con apellido materno)
+  app.get('/api/estudiantes/buscar/:nombre/:apellido_paterno/:apellido_materno', async (req, res) => {
+    try {
+      const { nombre, apellido_paterno, apellido_materno } = req.params;
+      const query = `
+        SELECT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+               e.ci_estudiante, e.fecha_nacimiento, e.lugar_nacimiento, e.genero, e.direccion,
+               e.nombre_padre, e.apellido_padre, e.ci_padre, 
+               e.nombre_madre, e.apellido_madre, e.ci_madre,
+               e.telefono_domicilio_padre, e.telefono_oficina_padre,
+               e.telefono_domicilio_madre, e.telefono_oficina_madre,
+               e.fecha_registro, e.estado_id, e.codigo_estudiante
+        FROM estudiantes e
+        WHERE e.nombre LIKE ? AND e.apellido_paterno LIKE ? AND e.apellido_materno LIKE ? AND e.estado_id = 1
+        LIMIT 1
+      `;
+      
+      const params = [`%${nombre}%`, `%${apellido_paterno}%`, `%${apellido_materno}%`];
+      const [rows] = await pool.query(query, params);
+      
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+      }
+      
+      res.json(rows[0]);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al buscar estudiante', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Buscar estudiante por nombre (sin apellido materno)
+  app.get('/api/estudiantes/buscar/:nombre/:apellido_paterno', async (req, res) => {
+    try {
+      const { nombre, apellido_paterno } = req.params;
+      const query = `
+        SELECT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+               e.ci_estudiante, e.fecha_nacimiento, e.lugar_nacimiento, e.genero, e.direccion,
+               e.nombre_padre, e.apellido_padre, e.ci_padre, 
+               e.nombre_madre, e.apellido_madre, e.ci_madre,
+               e.telefono_domicilio_padre, e.telefono_oficina_padre,
+               e.telefono_domicilio_madre, e.telefono_oficina_madre,
+               e.fecha_registro, e.estado_id, e.codigo_estudiante
+        FROM estudiantes e
+        WHERE e.nombre LIKE ? AND e.apellido_paterno LIKE ? AND e.estado_id = 1
+        LIMIT 1
+      `;
+      
+      const params = [`%${nombre}%`, `%${apellido_paterno}%`];
+      const [rows] = await pool.query(query, params);
+      
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+      }
+      
+      res.json(rows[0]);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al buscar estudiante', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Buscar estudiante por CI
+  app.get('/api/estudiantes/buscar-por-ci/:ci', async (req, res) => {
+    try {
+      const { ci } = req.params;
+      const [rows] = await pool.query(`
+        SELECT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+               e.ci_estudiante, e.fecha_nacimiento, e.lugar_nacimiento, e.genero, e.direccion,
+               e.nombre_padre, e.apellido_padre, e.ci_padre, 
+               e.nombre_madre, e.apellido_madre, e.ci_madre,
+               e.telefono_domicilio_padre, e.telefono_oficina_padre,
+               e.telefono_domicilio_madre, e.telefono_oficina_madre,
+               e.fecha_registro, e.estado_id, e.codigo_estudiante
+        FROM estudiantes e
+        WHERE e.ci_estudiante = ? AND e.estado_id = 1
+        LIMIT 1
+      `, [ci]);
+      
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Estudiante no encontrado' });
+      }
+      
+      res.json(rows[0]);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al buscar estudiante', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Buscar estudiantes por query (para el buscador del MaterialApoyo)
+  app.get('/api/estudiantes/buscar', authMiddleware, async (req, res) => {
+    try {
+      const { q } = req.query;
+      
+      if (!q || q.trim().length < 2) {
+        return res.json([]);
+      }
+      
+      const searchTerm = `%${q.trim()}%`;
+      const [rows] = await pool.query(`
+        SELECT DISTINCT e.id, e.nombre, e.apellido_paterno, e.apellido_materno, 
+               e.ci_estudiante, e.codigo_estudiante,
+               CONCAT(e.nombre, ' ', e.apellido_paterno, ' ', IFNULL(e.apellido_materno, '')) as nombre_completo,
+               i.nivel_id, n.nombre as nivel_nombre,
+               i.bloque_id, b.nombre as bloque_nombre,
+               i.curso_id, c.nombre as curso_nombre,
+               i.turno, i.estado as estado_inscripcion
+        FROM estudiantes e
+        INNER JOIN inscripciones i ON e.id = i.estudiante_id
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        WHERE e.estado_id = 1 
+        AND i.estado = 'activo'
+        AND (
+          e.nombre LIKE ? OR 
+          e.apellido_paterno LIKE ? OR 
+          e.apellido_materno LIKE ? OR
+          e.ci_estudiante LIKE ? OR
+          e.codigo_estudiante LIKE ? OR
+          CONCAT(e.nombre, ' ', e.apellido_paterno, ' ', IFNULL(e.apellido_materno, '')) LIKE ?
+        )
+        ORDER BY e.apellido_paterno, e.apellido_materno, e.nombre
+        LIMIT 20
+      `, [searchTerm, searchTerm, searchTerm, searchTerm, searchTerm, searchTerm]);
+      
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al buscar estudiantes', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Crear nuevo estudiante
+  app.post('/api/estudiantes', authMiddleware, async (req, res) => {
+    try {
+      console.log('Datos recibidos en el backend:', req.body);
+      
+      const {
+        codigo_estudiante, nombre, apellido_paterno, apellido_materno, ci_estudiante,
+        fecha_nacimiento, lugar_nacimiento, genero, direccion,
+        nombre_padre, apellido_padre, ci_padre, profesion_padre, lugar_trabajo_padre,
+        tipo_ci_padre, extension_ci_padre,
+        telefono_domicilio_padre, telefono_oficina_padre,
+        nombre_madre, apellido_madre, ci_madre, profesion_madre, lugar_trabajo_madre,
+        tipo_ci_madre, extension_ci_madre,
+        telefono_domicilio_madre, telefono_oficina_madre,
+        nombre_autorizado1, telefono_autorizado1,
+        nombre_autorizado2, telefono_autorizado2,
+        alergias, vacunas, seguro_medico
+      } = req.body;
+
+      // Mapear género de M/F a masculino/femenino
+      const generoMapeado = genero === 'M' ? 'masculino' : genero === 'F' ? 'femenino' : genero;
+
+      // Validaciones básicas
+      if (!nombre || !ci_estudiante || !fecha_nacimiento) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Nombre, CI y fecha de nacimiento son requeridos' 
+        });
+      }
+
+      // Verificar si el CI ya existe
+      const [existingStudent] = await pool.query(
+        'SELECT id FROM estudiantes WHERE ci_estudiante = ? AND estado_id = 1',
+        [ci_estudiante]
+      );
+
+      if (existingStudent.length > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Ya existe un estudiante con este CI' 
+        });
+      }
+
+      console.log('Valores a insertar:', [
+        codigo_estudiante, nombre, apellido_paterno, apellido_materno, ci_estudiante,
+        fecha_nacimiento, lugar_nacimiento, generoMapeado, direccion,
+        nombre_padre, apellido_padre, ci_padre, tipo_ci_padre || 'ci', extension_ci_padre || null, profesion_padre, lugar_trabajo_padre,
+        telefono_domicilio_padre, telefono_oficina_padre,
+        nombre_madre, apellido_madre, ci_madre, tipo_ci_madre || 'ci', extension_ci_madre || null, profesion_madre, lugar_trabajo_madre,
+        telefono_domicilio_madre, telefono_oficina_madre,
+        nombre_autorizado1, telefono_autorizado1,
+        nombre_autorizado2, telefono_autorizado2,
+        alergias, 1, vacunas, seguro_medico
+      ]);
+
+      console.log('Ejecutando consulta SQL...');
+      
+      const [result] = await pool.query(`
+        INSERT INTO estudiantes (
+          codigo_estudiante, nombre, apellido_paterno, apellido_materno, ci_estudiante,
+          fecha_nacimiento, lugar_nacimiento, genero, direccion,
+          nombre_padre, apellido_padre, ci_padre, tipo_ci_padre, extension_ci_padre, profesion_padre, lugar_trabajo_padre,
+          telefono_domicilio_padre, telefono_oficina_padre,
+          nombre_madre, apellido_madre, ci_madre, tipo_ci_madre, extension_ci_madre, profesion_madre, lugar_trabajo_madre,
+          telefono_domicilio_madre, telefono_oficina_madre,
+          nombre_autorizado1, telefono_autorizado1,
+          nombre_autorizado2, telefono_autorizado2,
+          alergias, estado_id, vacunas, seguro_medico
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          codigo_estudiante, nombre, apellido_paterno, apellido_materno, ci_estudiante,
+          fecha_nacimiento, lugar_nacimiento, generoMapeado, direccion,
+          nombre_padre, apellido_padre, ci_padre, tipo_ci_padre || 'ci', extension_ci_padre || null, profesion_padre, lugar_trabajo_padre,
+          telefono_domicilio_padre, telefono_oficina_padre,
+          nombre_madre, apellido_madre, ci_madre, tipo_ci_madre || 'ci', extension_ci_madre || null, profesion_madre, lugar_trabajo_madre,
+          telefono_domicilio_madre, telefono_oficina_madre,
+          nombre_autorizado1, telefono_autorizado1,
+          nombre_autorizado2, telefono_autorizado2,
+          alergias, 1, vacunas, seguro_medico
+        ]
+      );
+
+      console.log('Consulta ejecutada exitosamente. Insert ID:', result.insertId);
+
+      const estudianteId = result.insertId;
+
+      // Si se proporciona información de inscripción, crear la inscripción
+      if (req.body.nivel_id || req.body.curso_id) {
+        const {
+          nivel_id, curso_id, bloque_id, 
+          turno, fecha_inscripcion, id_beca, meses_beca
+        } = req.body;
+
+        await pool.query(
+          `INSERT INTO inscripciones (
+            estudiante_id, nivel_id, curso_id, bloque_id, 
+            turno, fecha_inscripcion, id_beca, meses_beca
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            estudianteId, nivel_id, curso_id, bloque_id, 
+            turno, fecha_inscripcion, id_beca, meses_beca
+          ]
+        );
+      }
+
+      res.json({ 
+        ok: true, 
+        id: estudianteId,
+        message: 'Estudiante creado exitosamente'
+      });
+    } catch (error) {
+      console.error('Error completo al crear estudiante:', error);
+      console.error('Código de error SQL:', error.code);
+      console.error('Número de error SQL:', error.errno);
+      console.error('Estado SQL:', error.sqlState);
+      console.error('Mensaje SQL:', error.sqlMessage);
+      
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al crear estudiante', 
+        error: error.message,
+        sqlError: error.sqlMessage || error.message
+      });
+    }
+  });
+
+  // Actualizar estudiante
+  app.put('/api/estudiantes/:id', authMiddleware, async (req, res) => {
+    try {
+      const {
+        nombre, apellido_paterno, apellido_materno, ci_estudiante, 
+        fecha_nacimiento, lugar_nacimiento, genero, direccion, codigo_estudiante,
+        nivel_id, curso_id, bloque_id, turno, fecha_inscripcion,
+        nombre_padre, apellido_padre, ci_padre, tipo_ci_padre, extension_ci_padre, profesion_padre, lugar_trabajo_padre,
+        telefono_domicilio_padre, telefono_oficina_padre,
+        nombre_madre, apellido_madre, ci_madre, tipo_ci_madre, extension_ci_madre, profesion_madre, lugar_trabajo_madre,
+        telefono_domicilio_madre, telefono_oficina_madre,
+        autorizado1_nombre, autorizado1_telefono, autorizado2_nombre, autorizado2_telefono,
+        nombre_autorizado1, telefono_autorizado1, nombre_autorizado2, telefono_autorizado2,
+        seguro_medico, alergias, vacunas, id_beca
+      } = req.body;
+
+      // Mapear campos alternativos del frontend
+      const autorizado1Nombre = autorizado1_nombre || nombre_autorizado1 || '';
+      const autorizado1Telefono = autorizado1_telefono || telefono_autorizado1 || '';
+      const autorizado2Nombre = autorizado2_nombre || nombre_autorizado2 || '';
+      const autorizado2Telefono = autorizado2_telefono || telefono_autorizado2 || '';
+
+      const estudianteId = req.params.id;
+
+      // Verificar si el estudiante existe
+      const [existingStudent] = await pool.query(
+        'SELECT id FROM estudiantes WHERE id = ? AND estado_id = 1',
+        [estudianteId]
+      );
+
+      if (existingStudent.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Estudiante no encontrado' 
+        });
+      }
+
+      // Verificar si el CI ya existe (excluyendo el estudiante actual)
+      const [duplicateCI] = await pool.query(
+        'SELECT id FROM estudiantes WHERE ci_estudiante = ? AND id != ? AND estado_id = 1',
+        [ci_estudiante, estudianteId]
+      );
+
+      if (duplicateCI.length > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Ya existe otro estudiante con este CI' 
+        });
+      }
+
+      // Actualizar datos del estudiante
+      // Mapear género de M/F a masculino/femenino si es necesario
+      const generoMapeado = genero === 'M' ? 'masculino' : genero === 'F' ? 'femenino' : genero;
+      
+      // Asegurar que los valores requeridos no sean undefined
+      const updateData = [
+        nombre || '', 
+        apellido_paterno || '', 
+        apellido_materno || '', 
+        ci_estudiante || '',
+        fecha_nacimiento || null, 
+        lugar_nacimiento || '', 
+        generoMapeado || '', 
+        direccion || '',
+        nombre_padre || '', 
+        apellido_padre || '', 
+        ci_padre || '', 
+        tipo_ci_padre || 'ci', 
+        extension_ci_padre || null,
+        profesion_padre || '', 
+        lugar_trabajo_padre || '',
+        telefono_domicilio_padre || '', 
+        telefono_oficina_padre || '',
+        nombre_madre || '', 
+        apellido_madre || '', 
+        ci_madre || '', 
+        tipo_ci_madre || 'ci', 
+        extension_ci_madre || null,
+        profesion_madre || '', 
+        lugar_trabajo_madre || '',
+        telefono_domicilio_madre || '', 
+        telefono_oficina_madre || '',
+        autorizado1Nombre || '', 
+        autorizado1Telefono || '', 
+        autorizado2Nombre || '', 
+        autorizado2Telefono || '',
+        seguro_medico || '', 
+        alergias || '', 
+        vacunas || '', 
+        estudianteId
+      ];
+
+      await pool.query(`
+        UPDATE estudiantes SET 
+          nombre=?, apellido_paterno=?, apellido_materno=?, ci_estudiante=?,
+          fecha_nacimiento=?, lugar_nacimiento=?, genero=?, direccion=?,
+          nombre_padre=?, apellido_padre=?, ci_padre=?, tipo_ci_padre=?, extension_ci_padre=?, profesion_padre=?, lugar_trabajo_padre=?,
+          telefono_domicilio_padre=?, telefono_oficina_padre=?,
+          nombre_madre=?, apellido_madre=?, ci_madre=?, tipo_ci_madre=?, extension_ci_madre=?, profesion_madre=?, lugar_trabajo_madre=?,
+          telefono_domicilio_madre=?, telefono_oficina_madre=?,
+          nombre_autorizado1=?, telefono_autorizado1=?, nombre_autorizado2=?, telefono_autorizado2=?,
+          seguro_medico=?, alergias=?, vacunas=?
+        WHERE id=?`,
+        updateData
+      );
+
+      // Verificar si existe inscripción
+      const [existingInscription] = await pool.query(
+        'SELECT id FROM inscripciones WHERE estudiante_id = ?',
+        [estudianteId]
+      );
+
+      // Solo actualizar/crear inscripción si se proporcionan datos de inscripción
+      if (nivel_id || curso_id || bloque_id || turno || fecha_inscripcion || codigo_estudiante) {
+        if (existingInscription.length > 0) {
+          // Actualizar inscripción existente
+          await pool.query(
+            `UPDATE inscripciones SET 
+              codigo_estudiante=COALESCE(?, codigo_estudiante), 
+              nivel_id=COALESCE(?, nivel_id), 
+              curso_id=COALESCE(?, curso_id), 
+              bloque_id=COALESCE(?, bloque_id), 
+              turno=COALESCE(?, turno), 
+              fecha_inscripcion=COALESCE(?, fecha_inscripcion), 
+              id_beca=COALESCE(?, id_beca)
+            WHERE estudiante_id=?`,
+            [
+              codigo_estudiante || null, nivel_id || null, curso_id || null, bloque_id || null, 
+              turno || null, fecha_inscripcion || null, id_beca || null, estudianteId
+            ]
+          );
+        } else if (nivel_id && curso_id) {
+          // Crear nueva inscripción solo si hay nivel y curso
+          await pool.query(
+            `INSERT INTO inscripciones (
+              estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id, 
+              turno, fecha_inscripcion, id_beca, estado
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'activo')`,
+            [
+              estudianteId, codigo_estudiante || null, nivel_id, curso_id, bloque_id || null, 
+              turno || null, fecha_inscripcion || null, id_beca || null
+            ]
+          );
+        }
+      }
+
+      res.json({ 
+        ok: true,
+        message: 'Estudiante actualizado exitosamente'
+      });
+    } catch (error) {
+      console.error('Error al actualizar estudiante:', error);
+      console.error('Stack:', error.stack);
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al actualizar estudiante', 
+        error: error.message,
+        details: process.env.NODE_ENV === 'development' ? error.stack : undefined
+      });
+    }
+  });
+
+  // Eliminar estudiante (soft delete)
+  app.delete('/api/estudiantes/:id', authMiddleware, async (req, res) => {
+    try {
+      const estudianteId = req.params.id;
+
+      // Verificar si el estudiante existe
+      const [existingStudent] = await pool.query(
+        'SELECT id FROM estudiantes WHERE id = ? AND estado_id = 1',
+        [estudianteId]
+      );
+
+      if (existingStudent.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Estudiante no encontrado' 
+        });
+      }
+
+      // Verificar si tiene compromisos económicos activos
+      const [activeCommitments] = await pool.query(
+        'SELECT COUNT(*) as count FROM compromiso_economico WHERE id_estudiante = ? AND estado_compromiso = "activo"',
+        [estudianteId]
+      );
+
+      if (activeCommitments[0].count > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'No se puede eliminar el estudiante porque tiene compromisos económicos activos' 
+        });
+      }
+
+      // Soft delete del estudiante
+      await pool.query(
+        'UPDATE estudiantes SET estado_id = 2 WHERE id = ?',
+        [estudianteId]
+      );
+
+      res.json({ 
+        ok: true,
+        message: 'Estudiante eliminado exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al eliminar estudiante', 
+        error: error.message 
+      });
+    }
+  });
+
+  // ===== ENDPOINTS PARA GESTIÓN DE INSCRIPCIONES =====
+
+  // Listar todas las inscripciones
+  app.get('/api/inscripciones/estado-actual/:estudiante_id', authMiddleware, async (req, res) => {
+    try {
+      const { estudiante_id } = req.params;
+      const anio = parseInt(req.query.anio, 10) || new Date().getFullYear();
+
+      if (!estudiante_id) {
+        return res.status(400).json({
+          ok: false,
+          message: 'El ID del estudiante es requerido'
+        });
+      }
+
+      const [rows] = await pool.query(
+        `SELECT 
+           i.id,
+           i.fecha_inscripcion,
+           i.gestion_academica,
+           i.estado,
+           n.nombre AS nivel_nombre,
+           c.nombre AS curso_nombre,
+           b.descripcion AS bloque_nombre,
+           e.nombre,
+           e.apellido_paterno,
+           e.apellido_materno
+         FROM inscripciones i
+         LEFT JOIN nivel n ON i.nivel_id = n.id
+         LEFT JOIN curso c ON i.curso_id = c.id
+         LEFT JOIN bloque b ON i.bloque_id = b.id
+         LEFT JOIN estudiantes e ON i.estudiante_id = e.id
+         WHERE i.estudiante_id = ?
+           AND i.estado = 'activo'
+           AND (
+             (i.gestion_academica IS NOT NULL AND i.gestion_academica = ?)
+             OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ?)
+           )
+         ORDER BY i.fecha_inscripcion DESC
+         LIMIT 1`,
+        [estudiante_id, anio, anio]
+      );
+
+      if (rows.length > 0) {
+        return res.json({
+          ok: true,
+          tiene_inscripcion: true,
+          inscripcion: rows[0]
+        });
+      }
+
+      return res.json({
+        ok: true,
+        tiene_inscripcion: false
+      });
+    } catch (error) {
+      console.error('Error al verificar inscripción actual:', error);
+      return res.status(500).json({
+        ok: false,
+        message: 'Error al verificar la inscripción actual',
+        error: error.message
+      });
+    }
+  });
+
+  app.get('/api/inscripciones', authMiddleware, async (req, res) => {
+    try {
+      const { nivel_id, curso_id, bloque_id, estado } = req.query;
+      
+      let query = `
+        SELECT i.*, e.nombre, e.apellido_paterno, e.apellido_materno,
+               n.nombre as nivel_nombre, c.nombre as curso_nombre, 
+               b.descripcion as bloque_nombre, bc.descripcion as beca_descripcion,
+               u.nombre_completo as usuario_registro_nombre
+        FROM inscripciones i
+        JOIN estudiantes e ON i.estudiante_id = e.id
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        LEFT JOIN beca bc ON i.id_beca = bc.id
+        LEFT JOIN usuarios u ON i.usuario_registro = u.id
+        WHERE e.estado_id = 1
+      `;
+      
+      const params = [];
+      
+      if (nivel_id) {
+        query += ' AND i.nivel_id = ?';
+        params.push(nivel_id);
+      }
+      
+      if (curso_id) {
+        query += ' AND i.curso_id = ?';
+        params.push(curso_id);
+      }
+      
+      if (bloque_id) {
+        query += ' AND i.bloque_id = ?';
+        params.push(bloque_id);
+      }
+      
+      if (estado) {
+        query += ' AND i.estado = ?';
+        params.push(estado);
+      }
+      
+      query += ' ORDER BY e.apellido_paterno, e.apellido_materno, e.nombre';
+      
+      const [rows] = await pool.query(query, params);
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener inscripciones', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Crear nueva inscripción
+  app.post('/api/inscripciones', authMiddleware, async (req, res) => {
+    try {
+      console.log('Datos recibidos para inscripción:', req.body);
+      
+      const {
+        estudiante_id,
+        codigo_estudiante,
+        nivel_id,
+        curso_id,
+        bloque_id,
+        turno,
+        fecha_inscripcion,
+        id_beca,
+        meses_beca,
+        estado = 'activo',
+        gestion_academica = new Date().getFullYear()
+      } = req.body;
+
+      // Validar campos requeridos
+      if (!estudiante_id) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'El ID del estudiante es requerido' 
+        });
+      }
+
+      // Verificar si el estudiante existe
+      const [existingStudent] = await pool.query(
+        'SELECT id FROM estudiantes WHERE id = ? AND estado_id = 1',
+        [estudiante_id]
+      );
+
+      if (existingStudent.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Estudiante no encontrado' 
+        });
+      }
+
+      // Verificar si ya existe una inscripción activa para este estudiante en el año actual
+      const anioActual = new Date().getFullYear();
+      const [existingInscription] = await pool.query(
+        `SELECT i.id, i.fecha_inscripcion, i.gestion_academica, 
+                n.nombre as nivel_nombre, c.nombre as curso_nombre,
+                e.nombre, e.apellido_paterno, e.apellido_materno
+         FROM inscripciones i
+         LEFT JOIN nivel n ON i.nivel_id = n.id
+         LEFT JOIN curso c ON i.curso_id = c.id
+         LEFT JOIN estudiantes e ON i.estudiante_id = e.id
+         WHERE i.estudiante_id = ? 
+           AND i.estado = "activo" 
+           AND YEAR(i.fecha_inscripcion) = ?`,
+        [estudiante_id, anioActual]
+      );
+
+      if (existingInscription.length > 0) {
+        const inscripcion = existingInscription[0];
+        const nombreCompleto = `${inscripcion.nombre} ${inscripcion.apellido_paterno} ${inscripcion.apellido_materno || ''}`.trim();
+        return res.status(400).json({ 
+          ok: false, 
+          message: `El estudiante ${nombreCompleto} ya cuenta con una inscripción activa para el año ${anioActual}. 
+                    Inscripción registrada el ${new Date(inscripcion.fecha_inscripcion).toLocaleDateString('es-ES')} 
+                    ${inscripcion.nivel_nombre ? `en ${inscripcion.nivel_nombre}` : ''} 
+                    ${inscripcion.curso_nombre ? `- ${inscripcion.curso_nombre}` : ''}. 
+                    No se puede registrar otra inscripción en el mismo año.`,
+          inscripcion_existente: {
+            id: inscripcion.id,
+            fecha: inscripcion.fecha_inscripcion,
+            nivel: inscripcion.nivel_nombre,
+            curso: inscripcion.curso_nombre
+          }
+        });
+      }
+
+      // Marcar inscripciones anteriores como concluidas
+      await pool.query(
+        'UPDATE inscripciones SET estado = "concluido" WHERE estudiante_id = ? AND estado = "activo" AND gestion_academica < ?',
+        [estudiante_id, gestion_academica]
+      );
+
+      console.log('Valores para insertar:', [
+        estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id,
+        turno, fecha_inscripcion, id_beca, meses_beca, estado, gestion_academica
+      ]);
+
+      const [result] = await pool.query(
+        `INSERT INTO inscripciones (
+          estudiante_id, codigo_estudiante, nivel_id, curso_id, bloque_id,
+          turno, fecha_inscripcion, id_beca, meses_beca, estado, gestion_academica
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          estudiante_id, codigo_estudiante || null, nivel_id, curso_id, bloque_id,
+          turno, fecha_inscripcion, id_beca, meses_beca, estado, gestion_academica
+        ]
+      );
+
+      console.log('Inscripción creada con ID:', result.insertId);
+
+      // ===== CREAR COMPROMISO ECONÓMICO AUTOMÁTICAMENTE =====
+      try {
+        // Obtener el precio y los meses del nivel para calcular los montos
+        const [nivelInfo] = await pool.query(
+          'SELECT precio, meses FROM nivel WHERE id = ?',
+          [nivel_id]
+        );
+
+        if (nivelInfo.length > 0) {
+          const precioNivel = parseFloat(nivelInfo[0].precio);
+          const mesesNivel = JSON.parse(nivelInfo[0].meses || '[]');
+          const cuotas = mesesNivel.length; // Número de cuotas según los meses del nivel
+          const total_cuotas = precioNivel;
+          const total_general = total_cuotas;
+          
+          // Calcular descuento si hay beca
+          let descuento_aplicado = 0;
+          let porcentaje_beca_real = 0;
+          if (id_beca && id_beca !== null && id_beca !== '') { // Si hay beca válida
+            // Obtener el descuento real de la tabla becas
+            const [becaInfo] = await pool.query(
+              'SELECT descuento FROM becas WHERE id = ?',
+              [id_beca]
+            );
+            if (becaInfo.length > 0) {
+              porcentaje_beca_real = parseFloat(becaInfo[0].descuento);
+              descuento_aplicado = porcentaje_beca_real / 100; // Convertir porcentaje a decimal
+            }
+          }
+
+          // Crear el compromiso económico
+          const [compromisoResult] = await pool.query(
+            `INSERT INTO compromiso_economico (
+              id_estudiante, inscripcion_id, id_beca, meses_beca, 
+              total_cuotas, total_general, cuotas, 
+              descuento_aplicado, observacion, estado_compromiso, fecha_cambio_estado
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'activo', CURDATE())`,
+            [
+              estudiante_id, result.insertId, id_beca, meses_beca,
+              total_cuotas, total_general, cuotas,
+              descuento_aplicado, 'Compromiso creado automáticamente con la inscripción'
+            ]
+          );
+
+          const compromisoId = compromisoResult.insertId;
+          console.log('Compromiso económico creado automáticamente para inscripción:', result.insertId, 'con ID:', compromisoId);
+
+          // ===== GENERAR PAGOS MENSUALES AUTOMÁTICAMENTE =====
+          try {
+            const numeroCuotas = cuotas || 10;
+            const costoMensualOriginal = precioNivel / numeroCuotas;
+            const anioActual = new Date().getFullYear();
+            
+            // Obtener información de la beca
+            let becaInfo = { 
+              descuento: 0, 
+              meses_beca: [], 
+              porcentaje_descuento: 0 
+            };
+            
+            if (id_beca && meses_beca) {
+               becaInfo.porcentaje_descuento = porcentaje_beca_real; // Usar el porcentaje real obtenido de la tabla becas
+               
+               // Procesar los meses de beca (viene como string: "febrero,marzo,abril")
+               const mesesBecaArray = meses_beca.split(',').map(mes => mes.trim().toLowerCase());
+               becaInfo.meses_beca = mesesBecaArray;
+               
+               console.log(`📊 Beca configurada: ${becaInfo.porcentaje_descuento}% en meses: ${mesesBecaArray.join(', ')}`);
+             }
+            
+            // Función para convertir nombre de mes a número
+            const obtenerNumeroMes = (nombreMes) => {
+              const meses = {
+                'enero': 1, 'febrero': 2, 'marzo': 3, 'abril': 4,
+                'mayo': 5, 'junio': 6, 'julio': 7, 'agosto': 8,
+                'septiembre': 9, 'octubre': 10, 'noviembre': 11, 'diciembre': 12
+              };
+              return meses[nombreMes.toLowerCase()] || 0;
+            };
+
+            // Meses del año escolar según el nivel específico
+            console.log(`📅 Meses del nivel ${nivel_id}:`, mesesNivel);
+            const mesesEscolares = mesesNivel.map(nombreMes => ({
+              nombre: nombreMes.toLowerCase(),
+              numero: obtenerNumeroMes(nombreMes)
+            })).filter(mes => mes.numero > 0); // Filtrar meses válidos
+            
+            console.log(`📅 Meses procesados para pagos:`, mesesEscolares.map(m => `${m.nombre}(${m.numero})`).join(', '));
+            
+            // Función para verificar si un mes tiene beca
+            const mesConBeca = (nombreMes) => {
+              return becaInfo.meses_beca.includes(nombreMes.toLowerCase());
+            };
+            
+            // Generar los pagos mensuales
+            const pagosMensuales = [];
+            
+            for (let i = 0; i < mesesEscolares.length; i++) {
+              const mesInfo = mesesEscolares[i];
+              const nombreMes = mesInfo.nombre;
+              const numeroMes = mesInfo.numero;
+              
+              // Determinar si este mes tiene beca
+              const tieneBeca = mesConBeca(nombreMes);
+              
+              // Calcular montos usando el costo original del nivel
+              const montoBase = costoMensualOriginal;
+              const porcentajeBeca = tieneBeca ? becaInfo.porcentaje_descuento : 0;
+              const montoDescuento = tieneBeca ? (montoBase * porcentajeBeca / 100) : 0;
+              const montoEsperado = montoBase - montoDescuento;
+              
+              // Calcular fecha de vencimiento (día 15 de cada mes)
+              const fechaVencimiento = new Date(anioActual, numeroMes - 1, 15); // numeroMes-1 porque Date usa 0-11
+              const fechaVencimientoStr = fechaVencimiento.toISOString().split('T')[0];
+              
+              pagosMensuales.push([
+                parseInt(compromisoId),
+                parseInt(numeroMes),
+                parseInt(anioActual),
+                nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1), // Capitalizar primera letra
+                tieneBeca ? 1 : 0,
+                tieneBeca ? parseFloat(porcentajeBeca) : null,
+                parseFloat(montoBase.toFixed(2)),
+                parseFloat(montoDescuento.toFixed(2)),
+                parseFloat(montoEsperado.toFixed(2)),
+                0.00, // monto_pagado inicial
+                parseFloat(montoEsperado.toFixed(2)), // monto_pendiente inicial (igual al esperado)
+                fechaVencimientoStr,
+                'pendiente'
+              ]);
+              
+              console.log(`📅 ${nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1)} ${anioActual}: Mes=${numeroMes}, Base=${montoBase.toFixed(2)}, Beca=${tieneBeca ? 'Sí' : 'No'}, Descuento=${montoDescuento.toFixed(2)}, Esperado=${montoEsperado.toFixed(2)}`);
+            }
+            
+
+            
+            // Insertar todos los pagos mensuales
+            if (pagosMensuales.length > 0) {
+              console.log('🔍 Datos a insertar en pagos_mensuales:', JSON.stringify(pagosMensuales, null, 2));
+              
+              await pool.query(
+                `INSERT INTO pagos_mensuales (
+                  id_compromiso, mes, anio, nombre_mes, tiene_beca, porcentaje_beca, 
+                  monto_base, monto_descuento, monto_esperado, monto_pagado, monto_pendiente,
+                  fecha_vencimiento, estado
+                ) VALUES ?`,
+                [pagosMensuales]
+              );
+              
+              console.log(`✅ Se generaron ${pagosMensuales.length} pagos mensuales para el compromiso ${compromisoId}`);
+              console.log(`📊 Desglose: ${pagosMensuales.length} cuotas mensuales`);
+              console.log(`📊 Beca aplicada: ${becaInfo.porcentaje_descuento}% en ${becaInfo.meses_beca.length} meses específicos`);
+            }
+
+            // ===== ENVIAR PDF DE PLAN DE CUOTAS POR WHATSAPP AUTOMÁTICAMENTE =====
+            // Se ejecuta después de crear los pagos mensuales para tener toda la información
+            try {
+              const PlanCuotasPDFService = require('./planCuotasPDFService');
+              const planCuotasService = new PlanCuotasPDFService();
+              
+              // Enviar PDF en segundo plano (no bloquear la respuesta)
+              planCuotasService.generarYEnviarPlanCuotas(
+                estudiante_id, 
+                result.insertId, 
+                gestion_academica
+              ).then(resultado => {
+                if (resultado.success) {
+                  console.log('✅ PDF de plan de cuotas enviado exitosamente por WhatsApp');
+                } else {
+                  console.log('⚠️ No se pudo enviar PDF por WhatsApp:', resultado.mensaje);
+                }
+              }).catch(error => {
+                console.error('❌ Error al enviar PDF por WhatsApp:', error.message);
+              });
+            } catch (error) {
+              console.error('⚠️ Error al inicializar servicio de envío de PDF:', error.message);
+              // No fallar la inscripción si hay error en el envío de PDF
+            }
+            // ===== FIN ENVÍO PDF =====
+            
+          } catch (pagoError) {
+            console.error('❌ ERROR CRÍTICO al generar pagos mensuales:', pagoError);
+            console.error('❌ Stack trace:', pagoError.stack);
+            // No fallar la inscripción si hay error en los pagos
+          }
+          // ===== FIN GENERACIÓN PAGOS MENSUALES =====
+        }
+      } catch (compromisoError) {
+        console.error('Error al crear compromiso económico automático:', compromisoError);
+        // No fallar la inscripción si hay error en el compromiso
+      }
+
+      res.json({ 
+        ok: true, 
+        id: result.insertId,
+        message: 'Inscripción y compromiso económico creados exitosamente'
+      });
+    } catch (error) {
+      console.error('Error completo al crear inscripción:', error);
+      console.error('Error code:', error.code);
+      console.error('Error errno:', error.errno);
+      console.error('Error sqlState:', error.sqlState);
+      console.error('Error sqlMessage:', error.sqlMessage);
+      
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al crear inscripción', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Obtener inscripción por ID
+  app.get('/api/inscripciones/:id', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT i.*, e.nombre, e.apellido_paterno, e.apellido_materno,
+               n.nombre as nivel_nombre, c.nombre as curso_nombre, 
+               b.descripcion as bloque_nombre, bc.descripcion as beca_descripcion,
+               i.meses_beca
+        FROM inscripciones i
+        JOIN estudiantes e ON i.estudiante_id = e.id
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        LEFT JOIN beca bc ON i.id_beca = bc.id
+        WHERE i.id = ? AND e.estado_id = 1
+      `, [req.params.id]);
+
+      if (rows.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Inscripción no encontrada' 
+        });
+      }
+
+      res.json(rows[0]);
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener inscripción', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Actualizar inscripción
+  app.put('/api/inscripciones/:id', authMiddleware, async (req, res) => {
+    try {
+      const {
+        codigo_estudiante,
+        nivel_id,
+        curso_id,
+        bloque_id,
+        turno,
+        fecha_inscripcion,
+        id_beca,
+        meses_beca,
+        estado
+      } = req.body;
+
+      // Verificar si la inscripción existe
+      const [existingInscription] = await pool.query(
+        'SELECT id FROM inscripciones WHERE id = ?',
+        [req.params.id]
+      );
+
+      if (existingInscription.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Inscripción no encontrada' 
+        });
+      }
+
+      await pool.query(
+        `UPDATE inscripciones SET 
+          codigo_estudiante=?, nivel_id=?, curso_id=?, bloque_id=?,
+          turno=?, fecha_inscripcion=?, id_beca=?, meses_beca=?, estado=?
+        WHERE id=?`,
+        [
+          codigo_estudiante, nivel_id, curso_id, bloque_id,
+          turno, fecha_inscripcion, id_beca, meses_beca, estado,
+          req.params.id
+        ]
+      );
+
+      res.json({ 
+        ok: true,
+        message: 'Inscripción actualizada exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al actualizar inscripción', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Eliminar inscripción
+  app.delete('/api/inscripciones/:id', authMiddleware, async (req, res) => {
+    try {
+      // Verificar si la inscripción existe
+      const [existingInscription] = await pool.query(
+        'SELECT estudiante_id FROM inscripciones WHERE id = ?',
+        [req.params.id]
+      );
+
+      if (existingInscription.length === 0) {
+        return res.status(404).json({ 
+          ok: false, 
+          message: 'Inscripción no encontrada' 
+        });
+      }
+
+      // Verificar si hay compromisos económicos asociados
+      const [commitments] = await pool.query(
+        'SELECT COUNT(*) as count FROM compromiso_economico WHERE inscripcion_id = ?',
+        [req.params.id]
+      );
+
+      if (commitments[0].count > 0) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'No se puede eliminar la inscripción porque tiene compromisos económicos asociados' 
+        });
+      }
+
+      await pool.query('DELETE FROM inscripciones WHERE id = ?', [req.params.id]);
+
+      res.json({ 
+        ok: true,
+        message: 'Inscripción eliminada exitosamente'
+      });
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al eliminar inscripción', 
+        error: error.message 
+      });
+    }
+  });
+
+  // Eliminar todas las inscripciones del año 2026 en adelante (con sus compromisos y pagos mensuales)
+  app.delete('/api/inscripciones/eliminar-por-anio/:anio', authMiddleware, async (req, res) => {
+    try {
+      const anio = parseInt(req.params.anio, 10);
+      
+      // Validar que el año sea 2026
+      if (anio !== 2026) {
+        return res.status(400).json({ 
+          ok: false, 
+          message: 'Solo se pueden eliminar inscripciones del año 2026 en adelante' 
+        });
+      }
+
+      // Verificar que el usuario tenga permisos (solo Admin o Director)
+      const user = req.user;
+      if (user.rol !== 'Administrador' && user.rol !== 'Director') {
+        return res.status(403).json({ 
+          ok: false, 
+          message: 'No tiene permisos para realizar esta acción' 
+        });
+      }
+
+      // Obtener todas las inscripciones del año 2026 en adelante
+      const [inscripciones] = await pool.query(`
+        SELECT id 
+        FROM inscripciones 
+        WHERE (
+          (gestion_academica IS NOT NULL AND gestion_academica >= ?)
+          OR (gestion_academica IS NULL AND YEAR(fecha_inscripcion) >= ?)
+        )
+      `, [anio, anio]);
+
+      if (inscripciones.length === 0) {
+        return res.json({ 
+          ok: true,
+          message: 'No se encontraron inscripciones del año 2026 en adelante para eliminar',
+          eliminadas: 0
+        });
+      }
+
+      const inscripcionIds = inscripciones.map(i => i.id);
+      
+      // Obtener todos los compromisos económicos asociados a estas inscripciones
+      const placeholdersInscripciones = inscripcionIds.map(() => '?').join(',');
+      const [compromisos] = await pool.query(`
+        SELECT id 
+        FROM compromiso_economico 
+        WHERE inscripcion_id IN (${placeholdersInscripciones})
+      `, inscripcionIds);
+
+      const compromisoIds = compromisos.map(c => c.id);
+
+      // Iniciar transacción
+      await pool.query('START TRANSACTION');
+
+      try {
+        // 1. Eliminar pagos mensuales asociados a los compromisos
+        if (compromisoIds.length > 0) {
+          const placeholdersCompromisos = compromisoIds.map(() => '?').join(',');
+          await pool.query(`
+            DELETE FROM pagos_mensuales 
+            WHERE id_compromiso IN (${placeholdersCompromisos})
+          `, compromisoIds);
+        }
+
+        // 2. Eliminar pagos realizados asociados a los compromisos
+        if (compromisoIds.length > 0) {
+          const placeholdersCompromisos = compromisoIds.map(() => '?').join(',');
+          await pool.query(`
+            DELETE FROM pagos_realizados 
+            WHERE id_compromiso IN (${placeholdersCompromisos})
+          `, compromisoIds);
+        }
+
+        // 3. Eliminar compromisos económicos
+        if (compromisoIds.length > 0) {
+          const placeholdersCompromisos = compromisoIds.map(() => '?').join(',');
+          await pool.query(`
+            DELETE FROM compromiso_economico 
+            WHERE id IN (${placeholdersCompromisos})
+          `, compromisoIds);
+        }
+
+        // 4. Eliminar inscripciones
+        const placeholdersInscripcionesFinal = inscripcionIds.map(() => '?').join(',');
+        await pool.query(`
+          DELETE FROM inscripciones 
+          WHERE id IN (${placeholdersInscripcionesFinal})
+        `, inscripcionIds);
+
+        // Confirmar transacción
+        await pool.query('COMMIT');
+
+        res.json({ 
+          ok: true,
+          message: `Se eliminaron ${inscripciones.length} inscripción(es) del año ${anio} en adelante junto con sus compromisos y pagos`,
+          eliminadas: inscripciones.length,
+          compromisos_eliminados: compromisos.length
+        });
+
+      } catch (error) {
+        // Revertir transacción en caso de error
+        await pool.query('ROLLBACK');
+        throw error;
+      }
+
+    } catch (error) {
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al eliminar inscripciones', 
+        error: error.message 
+      });
+    }
+  });
+
+  // ===== SERVICIOS ADQUIRIDOS POR ESTUDIANTE =====
+  // NOTA: Estas rutas han sido movidas a backend-cajas
+  // Las rutas de servicios-estudiante ahora están en backend-cajas/microservices/academia/estudiantesCajas.js
+  // Las siguientes rutas fueron eliminadas del backend principal:
+  // - POST /api/servicios-estudiante
+  // - GET /api/servicios-estudiante/:estudiante_id
+  // - POST /api/servicios-estudiante/:id/pagar
+  // - PUT /api/servicios-estudiante/:id/anular
+
+  // Obtener todas las inscripciones de un estudiante
+  app.get('/api/estudiantes/:id/inscripciones', async (req, res) => {
+    try {
+      const estudianteId = req.params.id;
+      
+      // Primero, verificar y actualizar compromisos que deberían estar concluidos
+      const [compromisosActivos] = await pool.query(`
+        SELECT ce.id
+        FROM compromiso_economico ce
+        INNER JOIN inscripciones i ON ce.inscripcion_id = i.id
+        WHERE i.estudiante_id = ? AND ce.estado_compromiso = 'activo'
+      `, [estudianteId]);
+      
+      // Actualizar compromisos completamente pagados (verificando tanto por total como por pagos mensuales)
+      for (const comp of compromisosActivos) {
+        try {
+          // Verificar por total pagado vs total general
+          const [compromisoCheck] = await pool.query(`
+            SELECT ce.id, ce.total_general, ce.estado_compromiso,
+                   COALESCE(SUM(pr.monto), 0) as total_pagado,
+                   (ce.total_general - COALESCE(SUM(pr.monto), 0)) as saldo_pendiente
+            FROM compromiso_economico ce
+            LEFT JOIN pagos_realizados pr ON ce.id = pr.id_compromiso
+            WHERE ce.id = ?
+            GROUP BY ce.id
+          `, [comp.id]);
+          
+          if (compromisoCheck.length === 0) continue;
+          
+          const compData = compromisoCheck[0];
+          
+          // Verificar también por pagos mensuales - si todos están pagados, el compromiso está concluido
+          const [pagosMensuales] = await pool.query(`
+            SELECT COUNT(*) as total_meses,
+                   SUM(CASE WHEN estado = 'pagado' THEN 1 ELSE 0 END) as meses_pagados,
+                   SUM(CASE WHEN estado IN ('pendiente', 'parcial') THEN 1 ELSE 0 END) as meses_pendientes
+            FROM pagos_mensuales
+            WHERE id_compromiso = ?
+          `, [comp.id]);
+          
+          const todosMesesPagados = pagosMensuales.length > 0 && 
+                                     pagosMensuales[0].total_meses > 0 &&
+                                     pagosMensuales[0].meses_pendientes === 0;
+          
+          // Si está completamente pagado (por total o por pagos mensuales) y aún está activo, marcarlo como concluido
+          if (compData.estado_compromiso === 'activo' && 
+              (compData.saldo_pendiente <= 0.01 || todosMesesPagados)) {
+            await pool.query(`
+              UPDATE compromiso_economico 
+              SET estado_compromiso = 'concluido',
+                  fecha_cambio_estado = CURDATE(),
+                  fecha_conclusion = CURDATE(),
+                  observacion_estado = 'Concluido automáticamente al completar pagos'
+              WHERE id = ?
+            `, [comp.id]);
+            console.log(`✅ Compromiso ${comp.id} actualizado a concluido automáticamente`);
+          }
+        } catch (error) {
+          console.error(`Error al verificar compromiso ${comp.id}:`, error);
+        }
+      }
+      
+      // Ahora obtener las inscripciones con el estado actualizado
+      const [rows] = await pool.query(`
+        SELECT i.*, n.nombre AS nivel_nombre, c.nombre AS curso_nombre, 
+               b.descripcion AS bloque_nombre, i.meses_beca,
+               CASE WHEN ce.id IS NOT NULL THEN 1 ELSE 0 END as tiene_compromiso,
+               ce.estado_compromiso
+        FROM inscripciones i
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        LEFT JOIN compromiso_economico ce ON i.id = ce.inscripcion_id
+        WHERE i.estudiante_id = ?
+        ORDER BY i.fecha_inscripcion DESC
+      `, [estudianteId]);
+      
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ ok: false, message: 'Error al obtener inscripciones', error: error.message });
+    }
+  });
+
+  // Obtener historial de inscripciones del año pasado para sugerencias del agente
+  app.get('/api/estudiantes/:id/historial-anterior', authMiddleware, async (req, res) => {
+    try {
+      const estudianteId = req.params.id;
+      const anioAnterior = new Date().getFullYear() - 1;
+      
+      const [inscripciones] = await pool.query(`
+        SELECT 
+          i.id,
+          i.gestion_academica,
+          i.turno,
+          i.fecha_inscripcion,
+          i.id_beca,
+          i.meses_beca,
+          n.id as nivel_id,
+          n.nombre AS nivel_nombre,
+          c.id as curso_id,
+          c.nombre AS curso_nombre,
+          b.id as bloque_id,
+          b.descripcion AS bloque_nombre,
+          bc.descripcion AS beca_descripcion,
+          bc.descuento AS beca_descuento,
+          i.estado
+        FROM inscripciones i
+        LEFT JOIN nivel n ON i.nivel_id = n.id
+        LEFT JOIN curso c ON i.curso_id = c.id
+        LEFT JOIN bloque b ON i.bloque_id = b.id
+        LEFT JOIN becas bc ON i.id_beca = bc.id
+        WHERE i.estudiante_id = ?
+          AND (
+            (i.gestion_academica IS NOT NULL AND i.gestion_academica = ?)
+            OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) = ?)
+          )
+        ORDER BY i.fecha_inscripcion DESC
+        LIMIT 1
+      `, [estudianteId, anioAnterior, anioAnterior]);
+      
+      res.json({
+        ok: true,
+        tiene_historial: inscripciones.length > 0,
+        inscripcion: inscripciones.length > 0 ? inscripciones[0] : null
+      });
+    } catch (error) {
+      console.error('Error al obtener historial anterior:', error);
+      res.status(500).json({ 
+        ok: false, 
+        message: 'Error al obtener historial anterior', 
+        error: error.message 
+      });
+    }
+  });
+
+  // NOTA: Los endpoints de Compromiso Económico, Ingresos Académicos y Reportes 
+  // han sido movidos a backend/microservices/pagos/
+
+}
+
+module.exports = { configurarRutasEstudiantes };

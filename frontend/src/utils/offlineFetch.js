@@ -1,0 +1,354 @@
+/**
+ * Wrapper de fetch que maneja requests offline
+ * Guarda requests fallidos y los sincroniza cuando vuelve la conexión
+ */
+
+import { savePendingRequest, isOnline } from './offlineStorage';
+
+// Guardar referencia al fetch nativo ANTES de cualquier interceptación
+// Esto previene loops infinitos
+let NATIVE_FETCH = null;
+if (typeof window !== 'undefined') {
+  NATIVE_FETCH = window.fetch;
+}
+
+/**
+ * Obtiene el fetch original (no interceptado) de forma segura
+ * NUNCA usar window.fetch directamente porque puede estar interceptado
+ */
+function getOriginalFetch() {
+  // Prioridad 1: _originalFetch guardado por setupOfflineFetch
+  if (typeof window !== 'undefined' && window.fetch?._originalFetch) {
+    return window.fetch._originalFetch;
+  }
+  // Prioridad 2: NATIVE_FETCH guardado antes de interceptar
+  if (NATIVE_FETCH) {
+    return NATIVE_FETCH;
+  }
+  // Último recurso: fetch global (solo si no está interceptado)
+  if (typeof fetch !== 'undefined' && !fetch._offlineWrapped) {
+    return fetch;
+  }
+  // Si todo falla, lanzar error
+  throw new Error('No se pudo obtener el fetch original. El sistema puede estar en un estado inconsistente.');
+}
+
+export async function offlineFetch(url, options = {}) {
+  const isGetRequest = !options.method || options.method === 'GET';
+  // Usar navigator.onLine directamente (más rápido que función async)
+  const online = navigator.onLine;
+  
+  // Obtener fetch original para evitar loops de interceptación
+  // NUNCA usar window.fetch directamente porque está interceptado
+  const originalFetch = getOriginalFetch();
+
+  // Si estamos online, intentar el request normal
+  if (online) {
+    try {
+      const response = await originalFetch(url, {
+        ...options,
+        headers: {
+          ...options.headers,
+          'Content-Type': options.headers?.['Content-Type'] || 'application/json'
+        }
+      });
+
+      // Si el request fue exitoso, retornar la respuesta
+      if (response.ok) {
+        return response;
+      }
+
+      // Si falló pero es un GET, lanzar error para que se maneje
+      if (isGetRequest) {
+        throw new Error(`Request failed: ${response.status}`);
+      }
+    } catch (error) {
+      // Verificar si es un error de conexión (backend offline aunque navegador dice online)
+      const isConnectionError = error.message && (
+        error.message.includes('Failed to fetch') || 
+        error.message.includes('ERR_CONNECTION_REFUSED') ||
+        error.message.includes('network') ||
+        error.name === 'TypeError'
+      );
+      
+      // Si es un GET y falló, lanzar el error
+      if (isGetRequest) {
+        throw error;
+      }
+      
+      // Si es POST/PUT/DELETE y es error de conexión, guardar para sincronización
+      // (aunque navigator.onLine sea true, el backend puede estar offline)
+      if (isConnectionError && !isGetRequest) {
+        // Continuar para guardar en IndexedDB
+      } else if (!isGetRequest) {
+        // Para otros errores de POST/PUT/DELETE, también intentar guardar
+      }
+    }
+  }
+
+  // Si es un request de escritura (POST, PUT, DELETE) y estamos offline o falló
+  if (!isGetRequest) {
+    try {
+      // Guardar el request para sincronización posterior
+      const requestId = await savePendingRequest(url, options);
+      
+      // Mensaje claro en consola para el usuario
+      try {
+        const urlObj = new URL(url);
+        const endpoint = urlObj.pathname;
+        const method = options.method || 'POST';
+        
+        // Determinar tipo de operación basado en el endpoint
+        let tipoOperacion = 'operación';
+        if (endpoint.includes('/estudiantes')) {
+          tipoOperacion = 'registro de estudiante';
+        } else if (endpoint.includes('/pagos-realizados') || endpoint.includes('/pagos') || endpoint.includes('/pago')) {
+          tipoOperacion = 'registro de pago';
+        } else if (endpoint.includes('/inscripciones')) {
+          tipoOperacion = 'inscripción';
+        } else if (endpoint.includes('/compromiso')) {
+          tipoOperacion = 'compromiso económico';
+        }
+        
+        console.log(`💾 ${tipoOperacion.toUpperCase()} guardado offline: ${method} ${endpoint}`);
+        console.log(`   ⏳ Pendiente de registro - Se sincronizará automáticamente cuando vuelva la conexión`);
+        console.log(`   📋 ID de solicitud: ${requestId}`);
+      } catch (e) {
+        // Si no se puede parsear la URL, mostrar mensaje genérico
+        console.log(`💾 Operación guardada offline (ID: ${requestId})`);
+        console.log(`   ⏳ Pendiente de registro - Se sincronizará automáticamente cuando vuelva la conexión`);
+      }
+      
+      // Retornar una respuesta simulada exitosa
+      // Nota: El usuario verá esta respuesta, pero el request real se ejecutará cuando vuelva la conexión
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          message: 'Operación guardada. Se sincronizará automáticamente cuando vuelva la conexión.',
+          offline: true,
+          saved: true,
+          requestId: requestId
+        }),
+        {
+          status: 202,
+          statusText: 'Accepted',
+          headers: {
+            'Content-Type': 'application/json'
+          }
+        }
+      );
+    } catch (storageError) {
+      console.error('Error guardando request offline:', storageError);
+      throw new Error('No se pudo guardar el request. Intente nuevamente.');
+    }
+  }
+
+  // Si es GET y estamos offline, intentar obtener del cache
+  if (!online && isGetRequest) {
+    // El service worker deber?a manejar esto con cache
+    // Pero si no est? disponible, lanzar error
+    throw new Error('Sin conexi?n a internet y sin datos en cache');
+  }
+
+  // Fallback: lanzar error
+  throw new Error('Request fall? y no se pudo procesar offline');
+}
+
+/**
+ * Sincroniza todos los requests pendientes
+ * @returns {Promise<{success: number, failed: number}>}
+ */
+export async function syncPendingRequests() {
+  const { getPendingRequests, deletePendingRequest, incrementRetries } = await import('./offlineStorage');
+  
+  const pending = await getPendingRequests();
+  let success = 0;
+  let failed = 0;
+
+  for (const request of pending) {
+    try {
+      // Limitar reintentos a 3
+      if (request.retries >= 3) {
+        await deletePendingRequest(request.id);
+        failed++;
+        continue;
+      }
+
+      // Usar fetch original para evitar interceptación durante sincronización
+      const originalFetch = getOriginalFetch();
+      const response = await originalFetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body
+      });
+
+      if (response.ok) {
+        await deletePendingRequest(request.id);
+        success++;
+      } else {
+        await incrementRetries(request.id);
+        failed++;
+      }
+    } catch (error) {
+      await incrementRetries(request.id);
+      failed++;
+    }
+  }
+
+  return { success, failed };
+}
+
+/**
+ * Intercepta fetch globalmente para usar offlineFetch
+ * Solo para requests a la API
+ * Optimizado para no agregar overhead cuando est? online
+ */
+export function setupOfflineFetch() {
+  if (typeof window === 'undefined') return;
+
+  // Evitar múltiples interceptaciones
+  if (window.fetch._offlineWrapped) {
+    return;
+  }
+
+  // Guardar el fetch nativo ANTES de interceptarlo (si no se guardó antes)
+  if (!NATIVE_FETCH) {
+    NATIVE_FETCH = window.fetch || fetch;
+  }
+
+  const originalFetch = window.fetch;
+  
+  // Guardar referencia al fetch original para uso interno
+  // Esto es crítico para evitar loops infinitos
+  window.fetch._originalFetch = originalFetch;
+  
+  // También actualizar NATIVE_FETCH si no estaba guardado
+  if (!NATIVE_FETCH) {
+    NATIVE_FETCH = originalFetch;
+  }
+
+  window.fetch = async function(url, options = {}) {
+    // Solo interceptar requests a la API
+    const urlString = typeof url === 'string' ? url : url.url;
+    const isApiRequest = urlString && (
+      urlString.includes('/api/') || 
+      urlString.includes('localhost:3001') || 
+      urlString.includes('localhost:3002')
+    );
+
+    // Si no es request de API, usar fetch original directamente (sin overhead)
+    if (!isApiRequest) {
+      return originalFetch(url, options);
+    }
+
+    // EXCLUIR endpoints de autenticación - deben ser rápidos y sin overhead
+    const isAuthRequest = urlString && (
+      urlString.includes('/auth/login') ||
+      urlString.includes('/auth/verify') ||
+      urlString.includes('/auth/recuperar') ||
+      urlString.includes('/auth/restablecer') ||
+      urlString.includes('/auth/perfil') ||
+      urlString.includes('/auth/cambiar-password')
+    );
+
+    // Para autenticación, usar fetch original directamente (sin interceptación)
+    if (isAuthRequest) {
+      return originalFetch(url, options);
+    }
+
+    // Para requests de API (no autenticación), verificar si estamos online primero
+    // Si estamos online, intentar fetch normal primero (más rápido)
+    if (navigator.onLine) {
+      try {
+        // Usar AbortController para timeout y mejor manejo de errores
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000); // 5 segundos timeout
+        
+        const response = await originalFetch(url, {
+          ...options,
+          signal: controller.signal,
+          headers: {
+            ...options.headers,
+            'Content-Type': options.headers?.['Content-Type'] || 'application/json'
+          }
+        }).finally(() => clearTimeout(timeoutId));
+        
+        // Si el request fue exitoso, retornar directamente (sin pasar por offlineFetch)
+        if (response.ok) {
+          return response;
+        }
+        
+        // Si falló pero es GET, retornar respuesta controlada sin lanzar error
+        const isGetRequest = !options.method || options.method === 'GET';
+        if (isGetRequest) {
+          // Para GET requests que fallan, retornar respuesta vacía en lugar de lanzar error
+          // Esto evita errores repetidos en consola cuando el backend está offline
+          return new Response(
+            JSON.stringify({ ok: false, message: 'Sin conexión y sin datos en cache' }),
+            {
+              status: 503,
+              statusText: 'Service Unavailable',
+              headers: { 'Content-Type': 'application/json' }
+            }
+          );
+        }
+        
+        // Si es POST/PUT/DELETE y falló, pasar a offlineFetch para guardarlo
+      } catch (error) {
+        const isGetRequest = !options.method || options.method === 'GET';
+        
+        // Si es un error de conexión (backend offline), manejar según el tipo de request
+        const isConnectionError = error.message && (
+          error.message.includes('Failed to fetch') || 
+          error.message.includes('ERR_CONNECTION_REFUSED') ||
+          error.message.includes('network') ||
+          error.name === 'TypeError'
+        );
+        
+        if (isGetRequest && isConnectionError) {
+          // Para GET requests offline, retornar respuesta vacía SIN lanzar error
+          // Esto evita errores repetidos en consola y permite que el componente maneje el estado offline
+          // IMPORTANTE: No usar console.error aquí para evitar spam en consola
+          return new Response(
+            JSON.stringify({ ok: false, message: 'Sin conexión y sin datos en cache' }),
+            {
+              status: 503,
+              statusText: 'Service Unavailable',
+              headers: { 'Content-Type': 'application/json' }
+            }
+          );
+        }
+        
+        if (isGetRequest && !isConnectionError) {
+          throw error; // Para otros errores de GET, lanzar normalmente
+        }
+        
+        // Para POST/PUT/DELETE con error de conexión, pasar directamente a offlineFetch
+        // sin lanzar el error para que se guarde en IndexedDB
+        if (isConnectionError) {
+          // Continuar con offlineFetch para guardarlo
+        } else {
+          // Para otros errores, también intentar guardarlo offline
+        }
+      }
+    }
+
+    // Solo usar offlineFetch si:
+    // 1. Estamos offline, O
+    // 2. Es POST/PUT/DELETE que falló online
+    try {
+      // Pasar el originalFetch a offlineFetch para evitar loops
+      return await offlineFetch(url, options);
+    } catch (error) {
+      // Si offlineFetch falla completamente, intentar con fetch original como último recurso
+      // Pero esto no debería pasar normalmente
+      console.warn('offlineFetch falló completamente, usando fetch original como último recurso:', error.message);
+      return originalFetch(url, options);
+    }
+  };
+
+  // Marcar como envuelto para evitar m?ltiples interceptaciones
+  window.fetch._offlineWrapped = true;
+}
+
+export default offlineFetch;

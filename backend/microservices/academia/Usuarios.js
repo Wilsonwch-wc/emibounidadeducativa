@@ -818,6 +818,84 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
     }
   });
 
+  // Obtener cantidad de estudiantes registrados sin inscripción activa
+  app.get('/api/dashboard/estudiantes-sin-inscripcion-count', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT COUNT(*) AS count
+        FROM estudiantes e
+        WHERE e.estado_id = 1
+          AND NOT EXISTS (
+            SELECT 1
+            FROM inscripciones i
+            WHERE i.estudiante_id = e.id
+              AND i.estado = 'activo'
+          )
+      `);
+
+      res.json({
+        ok: true,
+        count: rows[0]?.count || 0
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        message: 'Error al obtener estudiantes sin inscripción activa',
+        error: error.message
+      });
+    }
+  });
+
+  // Obtener cantidad de estudiantes con turno mañana (inscripción activa)
+  app.get('/api/dashboard/estudiantes-turno-manana-count', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT COUNT(DISTINCT e.id) AS count
+        FROM inscripciones i
+        INNER JOIN estudiantes e ON e.id = i.estudiante_id
+        WHERE e.estado_id = 1
+          AND i.estado = 'activo'
+          AND LOWER(REPLACE(i.turno, 'ñ', 'n')) = 'manana'
+      `);
+
+      res.json({
+        ok: true,
+        count: rows[0]?.count || 0
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        message: 'Error al obtener estudiantes de turno mañana',
+        error: error.message
+      });
+    }
+  });
+
+  // Obtener cantidad de estudiantes con turno tarde (inscripción activa)
+  app.get('/api/dashboard/estudiantes-turno-tarde-count', authMiddleware, async (req, res) => {
+    try {
+      const [rows] = await pool.query(`
+        SELECT COUNT(DISTINCT e.id) AS count
+        FROM inscripciones i
+        INNER JOIN estudiantes e ON e.id = i.estudiante_id
+        WHERE e.estado_id = 1
+          AND i.estado = 'activo'
+          AND LOWER(TRIM(i.turno)) = 'tarde'
+      `);
+
+      res.json({
+        ok: true,
+        count: rows[0]?.count || 0
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        message: 'Error al obtener estudiantes de turno tarde',
+        error: error.message
+      });
+    }
+  });
+
   // Obtener pagos pendientes para el dashboard
   app.get('/api/dashboard/pagos-pendientes', authMiddleware, async (req, res) => {
     try {
@@ -898,32 +976,47 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
       }
 
       // Listado de tablas a limpiar según base actual
-      // Importante: NO incluir 'estados_estudiante' para preservar los estados
+      // IMPORTANTE: NO incluir 'roles', 'usuarios', 'estados_estudiante' para preservarlos
+      // Orden: primero tablas dependientes (con foreign keys), luego independientes
       const tablesToTruncate = [
+        // Tablas del agente inteligente (primero porque tienen foreign keys)
+        'mensajes_conversacion', // Depende de sesiones_conversacion
+        'sesiones_conversacion',
+        // Tablas dependientes (con foreign keys hacia otras tablas)
         'consultas_comprobantes',
         'pagos_mensuales',
         'pagos_realizados',
+        'servicios_estudiante', // Depende de estudiantes y servicios
         'ingresos',
-        'movimientos_stock',
-        'ventas',
-        'lotes_productos',
-        'productos',
         'inscripciones',
         'compromiso_economico',
         'estudiantes',
-        'cuentas',
+        // Tablas independientes (catálogos)
         'curso',
         'nivel',
         'bloque',
         'becas',
-        'almacenes'
+        'servicios', // Servicios disponibles (catálogo)
       ];
 
       // Desactivar llaves foráneas, truncar y reactivar
       await pool.query('SET FOREIGN_KEY_CHECKS = 0');
+      
+      // Truncar cada tabla (TRUNCATE resetea auto-increment a 0)
       for (const tableName of tablesToTruncate) {
-        await pool.query(`TRUNCATE TABLE \`${tableName}\``);
+        try {
+          await pool.query(`TRUNCATE TABLE \`${tableName}\``);
+          console.log(`✅ Tabla ${tableName} limpiada`);
+        } catch (error) {
+          // Si la tabla no existe, continuar con las demás
+          if (error.code === 'ER_NO_SUCH_TABLE') {
+            console.log(`⚠️  Tabla ${tableName} no existe, omitiendo...`);
+          } else {
+            throw error; // Re-lanzar otros errores
+          }
+        }
       }
+      
       await pool.query('SET FOREIGN_KEY_CHECKS = 1');
 
       // Asegurar estados básicos del estudiante (por si una limpieza anterior los eliminó)
@@ -939,7 +1032,13 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
         await pool.query('SET FOREIGN_KEY_CHECKS = 1');
       }
 
-      res.json({ ok: true, message: 'Datos eliminados (excepto usuarios, roles y estados de estudiante).', tablas: tablesToTruncate, preservado: 'estados_estudiante' });
+      res.json({ 
+        ok: true, 
+        message: 'Datos eliminados (excepto usuarios, roles y estados_estudiante). Todas las tablas fueron limpiadas incluyendo datos del agente inteligente. Los auto-increment fueron reseteados a 0.', 
+        tablas_limpiadas: tablesToTruncate, 
+        preservado: ['usuarios', 'roles', 'estados_estudiante'],
+        agente_inteligente_limpiado: ['sesiones_conversacion', 'mensajes_conversacion']
+      });
     } catch (error) {
       try { await pool.query('SET FOREIGN_KEY_CHECKS = 1'); } catch (_) {}
       res.status(500).json({ ok: false, message: 'Error al limpiar datos', error: error.message });

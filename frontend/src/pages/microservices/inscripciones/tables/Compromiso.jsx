@@ -7,6 +7,7 @@ import AuthService from '../../../services/authService';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import logo from '../../../../assets/img/logo.jpg';
+import { getApiUrl } from '../../../config/apiConfig';
 
 const Compromiso = () => {
   // Estados para búsqueda y selección de estudiante
@@ -105,11 +106,9 @@ const Compromiso = () => {
     })
       .then(res => res.json())
       .then(data => {
-        console.log('Becas cargadas:', data);
         setBecas(data);
       })
       .catch(error => {
-        console.error('Error cargando becas:', error);
         setBecas([]);
       });
     fetch(`http://${window.location.hostname}:3001/api/niveles`, {
@@ -119,11 +118,9 @@ const Compromiso = () => {
     })
       .then(res => res.json())
       .then(data => {
-        console.log('Niveles cargados:', data);
         setNiveles(data);
       })
       .catch(error => {
-        console.error('Error cargando niveles:', error);
         setNiveles([]);
       });
   }, []);
@@ -194,22 +191,23 @@ const Compromiso = () => {
     setBuscando(true);
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`http://${window.location.hostname}:3001/api/estudiantes`, {
+      const res = await fetch(`http://${window.location.hostname}:3001/api/estudiantes?incluir_concluidos=1&anio=todos`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
       });
       const data = await res.json();
-      const filtro = valor.trim().toLowerCase();
+      const normalize = (s) => s ? s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase() : '';
+      const filtro = normalize(valor.trim());
       
-      // Filtrar estudiantes que coincidan con el nombre Y que tengan inscripciones activas completas
+      // Filtrar estudiantes que coincidan con el nombre Y que tengan inscripciones activas o concluidas completas
       const coincidencias = data.filter(est => {
-        const nombreCompleto = `${est.nombre} ${est.apellido_paterno || ''} ${est.apellido_materno || ''}`.toLowerCase();
+        const nombreCompleto = normalize(`${est.nombre} ${est.apellido_paterno || ''} ${est.apellido_materno || ''}`);
         const coincideNombre = nombreCompleto.includes(filtro);
         const tieneInscripcionCompleta = est.nivel_nombre && 
                                        est.curso_nombre && 
                                        est.bloque_nombre &&
-                                       est.estado_inscripcion === 'activo' &&
+                                       ['activo','concluido'].includes(est.estado_inscripcion) &&
                                        est.nivel_id && 
                                        est.curso_id;
         
@@ -228,7 +226,7 @@ const Compromiso = () => {
       });
       
       if (estudiantesUnicos.length === 0) {
-        setError("No se encontraron estudiantes activos con inscripciones vigentes");
+        setError("No se encontraron estudiantes con inscripciones (activas o concluidas)");
       }
       setResultados(estudiantesUnicos);
     } catch {
@@ -238,9 +236,6 @@ const Compromiso = () => {
   };
 
   const cargarDatosEstudiante = async (data) => {
-    console.log('Datos del estudiante recibidos:', data);
-    console.log('Niveles disponibles:', niveles);
-    
     let fechaNacimiento = data.fecha_nacimiento;
     if (fechaNacimiento) {
       const d = new Date(fechaNacimiento);
@@ -253,22 +248,18 @@ const Compromiso = () => {
     if (data.nivel_id) {
       const nivelObj = niveles.find(n => String(n.id) === String(data.nivel_id));
       nivelPrecio = nivelObj ? nivelObj.precio : '';
-      console.log('Nivel encontrado:', nivelObj);
     }
     
     // Mejorar la carga del nombre del nivel - intentar diferentes campos
     let nivelNombre = '';
     if (data.nivel_nombre) {
       nivelNombre = data.nivel_nombre;
-      console.log('Usando nivel_nombre:', nivelNombre);
     } else if (data.nivel) {
       nivelNombre = data.nivel;
-      console.log('Usando nivel:', nivelNombre);
     } else if (data.nivel_id) {
       // Si no hay nombre, intentar obtenerlo de la lista de niveles
       const nivelObj = niveles.find(n => String(n.id) === String(data.nivel_id));
       nivelNombre = nivelObj ? nivelObj.nombre : '';
-      console.log('Usando nivel de lista:', nivelNombre);
     }
     
     setForm({
@@ -312,12 +303,12 @@ const Compromiso = () => {
       if (res.ok) {
         const inscripcionesData = await res.json();
         
-        // Filtrar solo inscripciones completas y activas
+        // Filtrar inscripciones completas (activas o concluidas)
         const inscripcionesCompletas = inscripcionesData.filter(inscripcion => 
           inscripcion.nivel_nombre && 
           inscripcion.curso_nombre && 
           inscripcion.bloque_nombre &&
-          inscripcion.estado === 'activo' &&
+          (inscripcion.estado === 'activo' || inscripcion.estado === 'concluido') &&
           inscripcion.nivel_id && 
           inscripcion.curso_id
         );
@@ -331,12 +322,16 @@ const Compromiso = () => {
         }
       }
     } catch (error) {
-      console.error('Error al cargar inscripciones:', error);
+      // Error silenciado
     }
   };
 
   const seleccionarInscripcion = async (inscripcion) => {
-    console.log('Inscripción seleccionada:', inscripcion);
+    // Prevenir doble selección
+    if (inscripcionSeleccionada && inscripcionSeleccionada.id === inscripcion.id) {
+      return;
+    }
+    
     setInscripcionSeleccionada(inscripcion);
     setMostrarInscripciones(false);
     
@@ -362,7 +357,10 @@ const Compromiso = () => {
   const cargarCompromiso = async (inscripcion_id) => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`http://${window.location.hostname}:3001/api/compromiso-economico/inscripcion/${inscripcion_id}`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/compromiso-economico', user?.rol);
+      
+      const res = await fetch(`${apiUrl}/compromiso-economico/inscripcion/${inscripcion_id}`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
@@ -377,13 +375,11 @@ const Compromiso = () => {
       
       const data = await res.json();
       const compromiso = data.compromiso;
-      console.log('Compromiso cargado:', compromiso);
-      console.log('Form actual:', form);
       setCompromiso(compromiso);
       
       if (compromiso) {
         // Cargar pagos
-        const resPagos = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados/${compromiso.id}`, {
+        const resPagos = await fetch(`${apiUrl}/pagos-realizados/${compromiso.id}`, {
           headers: {
             'Authorization': `Bearer ${token}`
           }
@@ -393,7 +389,7 @@ const Compromiso = () => {
 
         // Cargar detalles de pagos mensuales
         try {
-          const resDetalle = await fetch(`http://${window.location.hostname}:3001/api/compromiso-economico/${compromiso.id}/detalle-pagos`, {
+          const resDetalle = await fetch(`${apiUrl}/compromiso-economico/${compromiso.id}/detalle-pagos`, {
             headers: {
               'Authorization': `Bearer ${token}`
             }
@@ -406,7 +402,6 @@ const Compromiso = () => {
             setPagosMensuales([]);
           }
         } catch (error) {
-          console.error('Error cargando detalle de pagos:', error);
           setPagosMensuales([]);
         }
         
@@ -438,9 +433,7 @@ const Compromiso = () => {
     }
   };
 
-  useEffect(() => {
-    if (form.id) cargarCompromiso(form.id);
-  }, [form.id]);
+  // Removido useEffect que causaba doble carga - ahora se carga directamente desde seleccionarInscripcion
 
   const buscarDeNuevo = () => {
     setEstudianteSeleccionado(false);
@@ -654,7 +647,9 @@ const Compromiso = () => {
       
       for (const pago of pagosARegistrar) {
         try {
-          const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
+          const user = AuthService.getUser();
+          const apiUrl = getApiUrl('/pagos-realizados', user?.rol);
+          const response = await fetch(`${apiUrl}/pagos-realizados`, {
             method: 'POST',
             headers: { 
               'Content-Type': 'application/json',
@@ -667,7 +662,6 @@ const Compromiso = () => {
           
           if (response.ok && result.ok) {
             pagosExitosos++;
-            console.log('Pago registrado exitosamente:', result);
             
             // Verificar si el compromiso fue marcado como concluido
             if (result.compromiso_concluido) {
@@ -675,11 +669,9 @@ const Compromiso = () => {
             }
           } else {
             erroresPago.push(`Error al registrar pago de ${pago.tipo_pago}: ${result.message || 'Error desconocido'}`);
-            console.error('Error en respuesta del servidor:', result);
           }
         } catch (fetchError) {
           erroresPago.push(`Error de conexión al registrar pago de ${pago.tipo_pago}: ${fetchError.message}`);
-          console.error('Error de fetch:', fetchError);
         }
       }
       
@@ -724,7 +716,6 @@ const Compromiso = () => {
       }
       
     } catch (error) {
-      console.error('Error general al registrar pagos:', error);
       showError('Error inesperado', `Error inesperado al registrar los pagos: ${error.message}`);
     }
   };

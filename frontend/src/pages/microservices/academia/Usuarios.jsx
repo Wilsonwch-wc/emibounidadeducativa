@@ -407,10 +407,24 @@ function Usuarios() {
               </div>
               <div className="modal-body">
                 <p>
-                  Esta acción eliminará TODA la información del sistema excepto usuarios, roles y estados de estudiante:
-                  estudiantes, inscripciones, ingresos, productos, lotes, ventas, pagos, etc.
+                  Esta acción eliminará <strong>TODA</strong> la información del sistema y reseteará los auto-increment a 0.
                 </p>
-                <p className="text-danger fw-bold mb-0">Esta acción es irreversible.</p>
+                <p className="mb-2"><strong>Se preservarán:</strong></p>
+                <ul className="mb-3">
+                  <li>✅ <strong>Usuarios</strong> (tabla usuarios)</li>
+                  <li>✅ <strong>Roles</strong> (tabla roles)</li>
+                  <li>✅ <strong>Estados de Estudiante</strong> (tabla estados_estudiante)</li>
+                </ul>
+                <p className="mb-2"><strong>Se eliminarán:</strong></p>
+                <ul className="mb-3 small">
+                  <li>Estudiantes, Inscripciones, Compromisos Económicos</li>
+                  <li>Pagos (mensuales y realizados), Ingresos</li>
+                  <li>Servicios (disponibles y adquiridos por estudiantes)</li>
+                  <li>Becas, Bloques, Niveles, Cursos</li>
+                  <li>Consultas de comprobantes</li>
+                  <li><strong>Datos del Agente Inteligente:</strong> Sesiones y mensajes de conversación (para pruebas desde cero)</li>
+                </ul>
+                <p className="text-danger fw-bold mb-0">⚠️ Esta acción es irreversible. Los auto-increment se resetearán a 0.</p>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn btn-secondary" onClick={() => setShowWipeModal(false)} disabled={wiping}>Cancelar</button>

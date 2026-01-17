@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import CompromisoModal from '../../../components/CompromisoModal';
 import InformacionEstudianteModal from '../../../components/InformacionEstudianteModal';
@@ -8,6 +8,8 @@ import { useNotification } from '../../../hooks/useNotification';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import logo from '../../../assets/img/logo.jpg';
+import { getApiUrl } from '../../../config/apiConfig';
+import AuthService from '../../../services/authService';
 
 const Compromiso = () => {
   // Estados para búsqueda y selección de estudiante
@@ -92,8 +94,8 @@ const Compromiso = () => {
   };
 
   // Lista de meses para el select (dinámicos basados en el nivel)
-  // Se actualiza cada vez que el compromiso cambia
-  const mesesPagos = getMesesPagos();
+  // Usar useMemo para evitar recrear el array en cada render
+  const mesesPagos = useMemo(() => getMesesPagos(), [compromiso?.nivel_meses]);
 
   const [showDatosEstudiante, setShowDatosEstudiante] = useState(false);
   const [showCompromiso, setShowCompromiso] = useState(false);
@@ -140,7 +142,10 @@ const Compromiso = () => {
 
   useEffect(() => {
     const token = localStorage.getItem('token');
-    fetch(`http://${window.location.hostname}:3001/api/becas`, {
+    const user = AuthService.getUser();
+    const apiUrl = getApiUrl('/becas', user?.rol);
+    
+    fetch(`${apiUrl}/becas`, {
       headers: {
         'Authorization': `Bearer ${token}`
       }
@@ -148,7 +153,9 @@ const Compromiso = () => {
       .then(res => res.json())
       .then(setBecas)
       .catch(() => setBecas([]));
-    fetch(`http://${window.location.hostname}:3001/api/niveles`, {
+    
+    const apiUrlNiveles = getApiUrl('/niveles', user?.rol);
+    fetch(`${apiUrlNiveles}/niveles`, {
       headers: {
         'Authorization': `Bearer ${token}`
       }
@@ -172,7 +179,9 @@ const Compromiso = () => {
     setError("");
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/buscar-por-ci-estudiante/${encodeURIComponent(ci)}`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/estudiantes', user?.rol);
+      const res = await fetch(`${apiUrl}/estudiantes/buscar-por-ci-estudiante/${encodeURIComponent(ci)}`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
@@ -226,22 +235,25 @@ const Compromiso = () => {
     setBuscando(true);
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`http://${window.location.hostname}:3001/api/estudiantes`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/estudiantes', user?.rol);
+      const res = await fetch(`${apiUrl}/estudiantes?incluir_concluidos=1&anio=todos`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
       });
       const data = await res.json();
-      const filtro = valor.trim().toLowerCase();
+      const normalize = (s) => s ? s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase() : '';
+      const filtro = normalize(valor.trim());
       
-      // Filtrar estudiantes que coincidan con el nombre Y que tengan inscripciones activas completas
+      // Filtrar estudiantes que coincidan con el nombre Y que tengan inscripciones activas o concluidas completas
       const coincidencias = data.filter(est => {
-        const nombreCompleto = `${est.nombre} ${est.apellido_paterno || ''} ${est.apellido_materno || ''}`.toLowerCase();
+        const nombreCompleto = normalize(`${est.nombre} ${est.apellido_paterno || ''} ${est.apellido_materno || ''}`);
         const coincideNombre = nombreCompleto.includes(filtro);
         const tieneInscripcionCompleta = est.nivel_nombre && 
                                        est.curso_nombre && 
                                        est.bloque_nombre &&
-                                       est.estado_inscripcion === 'activo' &&
+                                       ['activo','concluido'].includes(est.estado_inscripcion) &&
                                        est.nivel_id && 
                                        est.curso_id;
         
@@ -260,7 +272,7 @@ const Compromiso = () => {
       });
       
       if (estudiantesUnicos.length === 0) {
-        setError("No se encontraron estudiantes activos con inscripciones vigentes");
+        setError("No se encontraron estudiantes con inscripciones (activas o concluidas)");
       }
       setResultados(estudiantesUnicos);
     } catch {
@@ -309,10 +321,12 @@ const Compromiso = () => {
     await cargarInscripciones(data.id);
   };
 
-  const cargarInscripciones = async (estudianteId) => {
+  const cargarInscripciones = async (estudianteId, mantenerSeleccion = false) => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${estudianteId}/inscripciones`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/estudiantes', user?.rol);
+      const res = await fetch(`${apiUrl}/estudiantes/${estudianteId}/inscripciones`, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
@@ -321,35 +335,60 @@ const Compromiso = () => {
       if (res.ok) {
         const inscripcionesData = await res.json();
         
-        // Filtrar solo inscripciones completas y activas
+        // Filtrar solo inscripciones completas (activas o concluidas)
         const inscripcionesCompletas = inscripcionesData.filter(inscripcion => 
           inscripcion.nivel_nombre && 
           inscripcion.curso_nombre && 
           inscripcion.bloque_nombre &&
-          inscripcion.estado === 'activo' &&
+          (inscripcion.estado === 'activo' || inscripcion.estado === 'concluido') &&
           inscripcion.nivel_id && 
           inscripcion.curso_id
         );
         
         setInscripciones(inscripcionesCompletas);
         
+        // Si hay una inscripción seleccionada y queremos mantenerla, actualizar sus datos pero no cambiar la selección
+        if (mantenerSeleccion && inscripcionSeleccionada) {
+          const inscripcionActualizada = inscripcionesCompletas.find(insc => insc.id === inscripcionSeleccionada.id);
+          if (inscripcionActualizada) {
+            setInscripcionSeleccionada(inscripcionActualizada);
+          }
+          return;
+        }
+        
         // Si solo hay una inscripción completa, seleccionarla automáticamente
         if (inscripcionesCompletas.length === 1) {
           setInscripcionSeleccionada(inscripcionesCompletas[0]);
           await cargarCompromiso(inscripcionesCompletas[0].id);
+          setMostrarInscripciones(false);
         } else if (inscripcionesCompletas.length > 1) {
-          setMostrarInscripciones(true);
+          // Solo mostrar selección si no hay una inscripción ya seleccionada Y no estamos manteniendo la selección
+          if (!inscripcionSeleccionada && !mantenerSeleccion) {
+            setMostrarInscripciones(true);
+          } else if (mantenerSeleccion && inscripcionSeleccionada) {
+            // Si estamos manteniendo la selección, asegurarnos de que no se muestre la lista
+            setMostrarInscripciones(false);
+          }
         }
       }
     } catch (error) {
-      console.error('Error al cargar inscripciones:', error);
+      // Error silenciado
     }
   };
 
   const seleccionarInscripcion = async (inscripcion) => {
+    // Prevenir doble selección
+    if (inscripcionSeleccionada && inscripcionSeleccionada.id === inscripcion.id) {
+      return;
+    }
+    
     setInscripcionSeleccionada(inscripcion);
     setMostrarInscripciones(false);
     await cargarCompromiso(inscripcion.id);
+    // Recargar inscripciones para actualizar estados de compromisos, pero manteniendo la selección
+    if (form.id) {
+      await cargarInscripciones(form.id, true);
+    }
   };
 
   const activarSeccionPagos = () => {
@@ -363,67 +402,193 @@ const Compromiso = () => {
   const cargarCompromiso = async (inscripcion_id) => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`http://${window.location.hostname}:3001/api/compromiso-economico/inscripcion/${inscripcion_id}`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/compromiso-economico', user?.rol);
+      
+      const res = await fetch(`${apiUrl}/compromiso-economico/inscripcion/${inscripcion_id}`, {
         headers: {
-          'Authorization': `Bearer ${token}`
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
         }
       });
       
-      if (!res.ok) { 
-        setCompromiso(null); 
-        setPagos([]); 
+      if (res.status === 401) {
+        const errorData = await res.json().catch(() => ({ message: 'Token inválido o expirado' }));
+        setError('Token inválido o expirado. Por favor, inicia sesión nuevamente.');
+        setCompromiso(null);
+        setPagos([]);
         setPagosMensuales([]);
+        return;
+      }
+      
+      if (!res.ok) {
+        // Si es un error 503 (Service Unavailable), significa que el backend está offline
+        // No resetear los datos ni cambiar la sección activa - mantener estado actual
+        if (res.status === 503) {
+          // Backend offline - mantener datos existentes, sección activa y NO cambiar nada
+          // Esto previene que se cambie a "Resumen previo al compromiso" cuando está offline
+          return;
+        }
+        
+        // Para otros errores, intentar parsear pero no resetear si es error de conexión
+        try {
+          const errorData = await res.json().catch(() => ({ message: 'Error desconocido' }));
+        } catch (e) {
+          // Si no se puede parsear, probablemente es un error de conexión
+        }
+        
+        // Solo resetear si NO es un error de conexión (503)
+        if (res.status !== 503) {
+          setCompromiso(null); 
+          setPagos([]); 
+          setPagosMensuales([]);
+        }
         return; 
       }
       
       const data = await res.json();
-      const compromiso = data.compromiso;
+      
+      // Manejar diferentes formatos de respuesta
+      let compromiso = null;
+      if (data.compromiso) {
+        compromiso = data.compromiso;
+      } else if (data.ok && data.compromiso) {
+        compromiso = data.compromiso;
+      } else if (data && data.id) {
+        // Si la respuesta es directamente el compromiso
+        compromiso = data;
+      }
+      
       setCompromiso(compromiso);
       
-      if (compromiso) {
+      // Actualizar el estado del compromiso en las inscripciones locales
+      if (compromiso && compromiso.estado_compromiso) {
+        setInscripciones(prevInscripciones => 
+          prevInscripciones.map(insc => 
+            insc.id === inscripcion_id 
+              ? { ...insc, estado_compromiso: compromiso.estado_compromiso, tiene_compromiso: true }
+              : insc
+          )
+        );
+        
+        // También actualizar la inscripción seleccionada si es la misma
+        if (inscripcionSeleccionada && inscripcionSeleccionada.id === inscripcion_id) {
+          setInscripcionSeleccionada(prev => 
+            prev ? { ...prev, estado_compromiso: compromiso.estado_compromiso, tiene_compromiso: true } : prev
+          );
+        }
+      }
+      
+      if (compromiso && compromiso.id) {
         // Cargar pagos realizados
-        const resPagos = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados/${compromiso.id}`, {
-          headers: {
-            'Authorization': `Bearer ${token}`
+        try {
+          const resPagos = await fetch(`${apiUrl}/pagos-realizados/${compromiso.id}`, {
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            }
+          });
+          
+          if (resPagos.status === 401) {
+            const errorData = await resPagos.json().catch(() => ({ message: 'Token inválido' }));
+            setError('Token inválido o expirado. Por favor, inicia sesión nuevamente.');
+          } else if (resPagos.ok) {
+            const pagos = await resPagos.json();
+            setPagos(Array.isArray(pagos) ? pagos : []);
+          } else {
+            setPagos([]);
           }
-        });
-        const pagos = await resPagos.json();
-        setPagos(pagos);
+        } catch (pagosError) {
+          // Manejar errores de conexión de forma silenciosa para GET requests
+          // El service worker debería manejar el cache automáticamente
+          if (pagosError.message && (
+            pagosError.message.includes('Failed to fetch') || 
+            pagosError.message.includes('ERR_CONNECTION_REFUSED') ||
+            pagosError.name === 'TypeError'
+          )) {
+            // Backend offline - mantener datos existentes o usar cache
+            // No mostrar error en consola para GET requests offline
+          } else {
+            console.error('Error al cargar pagos:', pagosError);
+          }
+        }
 
         // Cargar detalle de pagos mensuales
-        const resDetalle = await fetch(`http://${window.location.hostname}:3001/api/compromiso-economico/${compromiso.id}/detalle-pagos`, {
-          headers: {
-            'Authorization': `Bearer ${token}`
+        try {
+          const resDetalle = await fetch(`${apiUrl}/compromiso-economico/${compromiso.id}/detalle-pagos`, {
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            }
+          });
+          
+          if (resDetalle.status === 401) {
+            const errorData = await resDetalle.json().catch(() => ({ message: 'Token inválido' }));
+          } else if (resDetalle.ok) {
+            const detalleData = await resDetalle.json();
+            setPagosMensuales(detalleData.pagosMensuales || []);
+          } else {
+            setPagosMensuales([]);
           }
-        });
-        
-        if (resDetalle.ok) {
-          const detalleData = await resDetalle.json();
-          setPagosMensuales(detalleData.pagosMensuales || []);
-        } else {
-          setPagosMensuales([]);
+        } catch (detalleError) {
+          // Manejar errores de conexión de forma silenciosa para GET requests
+          // El service worker debería manejar el cache automáticamente
+          if (detalleError.message && (
+            detalleError.message.includes('Failed to fetch') || 
+            detalleError.message.includes('ERR_CONNECTION_REFUSED') ||
+            detalleError.name === 'TypeError'
+          )) {
+            // Backend offline - mantener datos existentes o usar cache
+            // No mostrar error en consola para GET requests offline
+          } else {
+            console.error('Error al cargar detalle de pagos:', detalleError);
+          }
         }
       } else {
         setPagos([]);
         setPagosMensuales([]);
       }
       
-      // Mantener la sección activa actual
-      if (seccionActiva === 'pagos') {
-        setShowCompromiso(false);
-        setShowHistorial(false);
-        setShowSaldos(false);
+      // Mantener la sección activa actual - NO cambiar la sección cuando se cargan datos
+      // Esto previene que se cambie a "Resumen previo al compromiso" cuando el backend está offline
+      // La sección solo debe cambiar cuando el usuario hace clic explícitamente
+    } catch (error) {
+      // Manejar errores de conexión de forma silenciosa para GET requests
+      // El service worker debería manejar el cache automáticamente
+      if (error.message && (
+        error.message.includes('Failed to fetch') || 
+        error.message.includes('ERR_CONNECTION_REFUSED') ||
+        error.name === 'TypeError'
+      )) {
+        // Backend offline - mantener datos existentes, sección activa y estados actuales
+        // No mostrar error en consola para GET requests offline
+        // Los datos en cache del service worker se mostrarán automáticamente
+        // NO resetear compromiso, pagos, ni cambiar sección activa
+        return; // Salir temprano para mantener el estado actual
+      } else {
+        // Solo mostrar errores que no sean de conexión
+        console.error('Error al cargar compromiso:', error);
       }
-    } catch (error) { 
-      setCompromiso(null); 
-      setPagos([]);
-      setPagosMensuales([]);
+      // No resetear los datos si es un error de conexión (mantener cache y sección activa)
+      // Solo resetear si es un error de autenticación u otro error crítico
+      if (error.message && error.message.includes('Token')) {
+        setCompromiso(null); 
+        setPagos([]);
+        setPagosMensuales([]);
+      }
     }
   };
 
   useEffect(() => {
     if (form.id) cargarCompromiso(form.id);
   }, [form.id]);
+
+  // Cargar compromiso cuando se selecciona una inscripción
+  useEffect(() => {
+    if (inscripcionSeleccionada && inscripcionSeleccionada.id) {
+      cargarCompromiso(inscripcionSeleccionada.id);
+    }
+  }, [inscripcionSeleccionada]);
 
   const buscarDeNuevo = () => {
     setEstudianteSeleccionado(false);
@@ -743,8 +908,10 @@ const Compromiso = () => {
     // Buscar en los pagos mensuales si existe el mes y está pagado
     if (pagosMensuales && pagosMensuales.length > 0) {
       const mesesMap = {
+        'enero': 1,
         'febrero': 2, 'marzo': 3, 'abril': 4, 'mayo': 5, 'junio': 6,
-        'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11
+        'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11,
+        'diciembre': 12
       };
       
       const numeroMes = mesesMap[mes.toLowerCase()];
@@ -803,8 +970,10 @@ const Compromiso = () => {
     // Buscar en los pagos mensuales si existe el mes
     if (pagosMensuales && pagosMensuales.length > 0) {
       const mesesMap = {
+        'enero': 1,
         'febrero': 2, 'marzo': 3, 'abril': 4, 'mayo': 5, 'junio': 6,
-        'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11
+        'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11,
+        'diciembre': 12
       };
       
       const numeroMes = mesesMap[mes.toLowerCase()];
@@ -833,8 +1002,10 @@ const Compromiso = () => {
     // Buscar en los pagos mensuales si existe el mes
     if (pagosMensuales && pagosMensuales.length > 0) {
       const mesesMap = {
+        'enero': 1,
         'febrero': 2, 'marzo': 3, 'abril': 4, 'mayo': 5, 'junio': 6,
-        'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11
+        'julio': 7, 'agosto': 8, 'septiembre': 9, 'octubre': 10, 'noviembre': 11,
+        'diciembre': 12
       };
       
       const numeroMes = mesesMap[mes.toLowerCase()];
@@ -1030,7 +1201,10 @@ const Compromiso = () => {
     try {
       const token = localStorage.getItem('token');
       const fechaHoy = new Date().toISOString().slice(0, 10);
-      const anioActual = new Date().getFullYear();
+      // Usar la gestión/año del compromiso o inscripción si está disponible; fallback al año actual
+      const anioCompromiso = (inscripcionSeleccionada && (inscripcionSeleccionada.gestion || inscripcionSeleccionada.gestion_academica))
+        || (compromiso && (compromiso.gestion || compromiso.anio))
+        || new Date().getFullYear();
       
       let pagosARegistrar = [];
       let pagosExitosos = 0;
@@ -1072,7 +1246,7 @@ const Compromiso = () => {
             tipo_pago: 'cuota',
             detalle: detalleCuota,
             mes: mes,
-            anio: anioActual,
+            anio: anioCompromiso,
             forma_pago: formaPago || 'Efectivo',
             observacion: observacionPago.trim() || `Pago de ${mes}`,
             numero_comprobante: numeroComprobante.trim() || null,
@@ -1080,7 +1254,26 @@ const Compromiso = () => {
           };
 
           try {
-            const response = await fetch(`http://${window.location.hostname}:3001/api/pagos-realizados`, {
+            // Verificar que el token existe
+            if (!token) {
+              erroresPago.push(`Error al registrar cuota de ${mes}: No hay token de autenticación. Por favor, inicia sesión nuevamente.`);
+              return;
+            }
+
+            const user = AuthService.getUser();
+            if (!user) {
+              erroresPago.push(`Error al registrar cuota de ${mes}: No hay información de usuario. Por favor, inicia sesión nuevamente.`);
+              return;
+            }
+
+            const apiUrl = getApiUrl('/pagos-realizados', user.rol);
+            const url = `${apiUrl}/pagos-realizados`;
+            
+            console.log('Registrando pago en:', url);
+            console.log('Usuario:', user.rol);
+            console.log('Token presente:', !!token);
+            
+            const response = await fetch(url, {
               method: 'POST',
               headers: { 
                 'Content-Type': 'application/json',
@@ -1088,6 +1281,24 @@ const Compromiso = () => {
               },
               body: JSON.stringify(pagoCuotaData)
             });
+
+            // Verificar el tipo de contenido antes de parsear
+            const contentType = response.headers.get('content-type');
+            if (!contentType || !contentType.includes('application/json')) {
+              const text = await response.text();
+              console.error('Respuesta no es JSON:', text.substring(0, 200));
+              console.error('Status:', response.status);
+              console.error('URL:', url);
+              
+              if (response.status === 401) {
+                erroresPago.push(`Error al registrar cuota de ${mes}: Token inválido o expirado. Por favor, inicia sesión nuevamente.`);
+              } else if (response.status === 404) {
+                erroresPago.push(`Error al registrar cuota de ${mes}: La ruta no existe. Verifica que el backend-cajas esté funcionando.`);
+              } else {
+                erroresPago.push(`Error al registrar cuota de ${mes}: El servidor devolvió una respuesta inválida (${response.status})`);
+              }
+              return;
+            }
 
             if (response.ok) {
               const responseData = await response.json();
@@ -1098,10 +1309,22 @@ const Compromiso = () => {
                 showSuccess('¡Compromiso Concluido!', 'El compromiso económico ha sido marcado como CONCLUIDO al completar todos los pagos.');
               }
             } else {
-              const errorData = await response.json();
-              erroresPago.push(`Error al registrar cuota de ${mes}: ${errorData.message || 'Error desconocido'}`);
+              let errorData;
+              try {
+                errorData = await response.json();
+              } catch (e) {
+                errorData = { message: `Error ${response.status}: ${response.statusText}` };
+              }
+              console.error('Error del servidor:', errorData);
+              
+              if (response.status === 401) {
+                erroresPago.push(`Error al registrar cuota de ${mes}: Token inválido o expirado. Por favor, inicia sesión nuevamente.`);
+              } else {
+                erroresPago.push(`Error al registrar cuota de ${mes}: ${errorData.message || 'Error desconocido'}`);
+              }
             }
           } catch (error) {
+            console.error('Error al registrar pago:', error);
             erroresPago.push(`Error de conexión al registrar cuota de ${mes}: ${error.message}`);
           }
         }
@@ -1156,6 +1379,10 @@ const Compromiso = () => {
         // Recargar datos del compromiso sin resetear el estudiante seleccionado
         if (inscripcionSeleccionada && inscripcionSeleccionada.id) {
           await cargarCompromiso(inscripcionSeleccionada.id);
+          // Recargar inscripciones para actualizar estados de compromisos, pero manteniendo la selección
+          if (form.id) {
+            await cargarInscripciones(form.id, true);
+          }
         }
       }
 
@@ -1263,7 +1490,9 @@ const Compromiso = () => {
       formData.append('pago_id', pago.id);
 
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://${window.location.hostname}:3001/api/comprobantes/upload-comprobante-firmado`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/comprobantes', user?.rol);
+      const response = await fetch(`${apiUrl}/comprobantes/upload-comprobante-firmado`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -1315,7 +1544,9 @@ const Compromiso = () => {
 
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://${window.location.hostname}:3001/api/comprobantes/eliminar/${pagoId}`, {
+      const user = AuthService.getUser();
+      const apiUrl = getApiUrl('/comprobantes', user?.rol);
+      const response = await fetch(`${apiUrl}/comprobantes/eliminar/${pagoId}`, {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -1349,8 +1580,13 @@ const Compromiso = () => {
     return cumpleTipo && cumpleMes && cumpleAnio;
   });
 
-  // Calcular saldos
-  const calcularSaldos = () => {
+  // Usar useRef para almacenar valores previos y evitar loops infinitos
+  const prevPagosRef = useRef();
+  const prevPagosMensualesRef = useRef();
+  const prevCompromisoRef = useRef();
+
+  // Calcular saldos usando useCallback para evitar recrear la función
+  const calcularSaldos = useCallback(() => {
     if (!compromiso) {
       setSaldoCuotas(0);
       setSaldoTotal(0);
@@ -1360,18 +1596,8 @@ const Compromiso = () => {
     let totalEsperadoCuotas = 0;
     let totalPagadoCuotas = 0;
 
-    console.log('=== CALCULANDO SALDOS ===');
-    console.log('compromiso:', compromiso);
-    console.log('compromiso.total_cuotas:', compromiso.total_cuotas);
-    console.log('compromiso.cuotas:', compromiso.cuotas);
-    console.log('pagosMensuales:', pagosMensuales);
-    console.log('pagos:', pagos);
-
     // Si tenemos datos de pagosMensuales, usarlos
     if (pagosMensuales && pagosMensuales.length > 0) {
-      console.log('Usando pagosMensuales para calcular:');
-      console.log('mesesPagos:', mesesPagos);
-      console.log('pagosMensuales completo:', pagosMensuales);
       
       // Mapeo de nombres de meses a números
       const mesesNumeros = {
@@ -1383,19 +1609,11 @@ const Compromiso = () => {
         const numeroMes = mesesNumeros[mes];
         const pagoMes = pagosMensuales.find(p => p.mes === numeroMes);
         if (pagoMes) {
-          console.log(`Mes ${mes} (${numeroMes}):`, pagoMes);
-          console.log(`  - monto_esperado: ${pagoMes.monto_esperado}`);
-          console.log(`  - monto_pagado: ${pagoMes.monto_pagado}`);
           totalEsperadoCuotas += parseFloat(pagoMes.monto_esperado) || 0;
           totalPagadoCuotas += parseFloat(pagoMes.monto_pagado) || 0;
-        } else {
-          console.log(`Mes ${mes} (${numeroMes}): NO ENCONTRADO en pagosMensuales`);
         }
       });
       
-      console.log('Después del loop:');
-      console.log(`totalEsperadoCuotas acumulado: ${totalEsperadoCuotas}`);
-      console.log(`totalPagadoCuotas acumulado: ${totalPagadoCuotas}`);
     } else {
       // Fallback: calcular basado en el compromiso y pagos directos
       const totalCuotasCompromiso = compromiso.total_cuotas || 0;
@@ -1414,19 +1632,41 @@ const Compromiso = () => {
     const newSaldoCuotas = Math.max(0, totalEsperadoCuotas - totalPagadoCuotas);
     const newSaldoTotal = newSaldoCuotas;
 
-    console.log('totalEsperadoCuotas:', totalEsperadoCuotas);
-    console.log('totalPagadoCuotas:', totalPagadoCuotas);
-    console.log('newSaldoCuotas:', newSaldoCuotas);
-    console.log('newSaldoTotal:', newSaldoTotal);
-
     setSaldoCuotas(newSaldoCuotas);
     setSaldoTotal(newSaldoTotal);
-  };
+  }, [compromiso, pagosMensuales, pagos, mesesPagos]);
 
   // useEffect para calcular saldos cuando cambien los datos relevantes
+  // Usar comparación optimizada para evitar loops infinitos
   useEffect(() => {
-    calcularSaldos();
-  }, [compromiso, pagosMensuales, pagos]);
+    // Comparar si realmente cambiaron los valores (no solo las referencias)
+    // Usar comparación más eficiente: longitudes y valores clave
+    const pagosChanged = 
+      !prevPagosRef.current || 
+      prevPagosRef.current.length !== pagos.length ||
+      JSON.stringify(prevPagosRef.current) !== JSON.stringify(pagos);
+    
+    const pagosMensualesChanged = 
+      !prevPagosMensualesRef.current || 
+      prevPagosMensualesRef.current.length !== pagosMensuales.length ||
+      JSON.stringify(prevPagosMensualesRef.current) !== JSON.stringify(pagosMensuales);
+    
+    const compromisoChanged = 
+      !prevCompromisoRef.current || 
+      prevCompromisoRef.current.id !== compromiso?.id ||
+      prevCompromisoRef.current.total_cuotas !== compromiso?.total_cuotas ||
+      prevCompromisoRef.current.cuotas !== compromiso?.cuotas;
+
+    // Solo ejecutar si realmente cambiaron los valores
+    if (pagosChanged || pagosMensualesChanged || compromisoChanged) {
+      calcularSaldos();
+      
+      // Actualizar referencias
+      prevPagosRef.current = pagos;
+      prevPagosMensualesRef.current = pagosMensuales;
+      prevCompromisoRef.current = compromiso;
+    }
+  }, [compromiso, pagosMensuales, pagos, calcularSaldos]);
 
   return (
     <>
@@ -1516,12 +1756,6 @@ const Compromiso = () => {
             <button 
               className="btn btn-info"
               onClick={() => {
-                console.log('=== DATOS PARA EL MODAL ===');
-                console.log('compromiso:', compromiso);
-                console.log('saldoCuotas:', saldoCuotas);
-                console.log('saldoTotal:', saldoTotal);
-                console.log('pagos:', pagos);
-                console.log('pagosMensuales:', pagosMensuales);
                 setShowInformacionModal(true);
               }}
               style={{
@@ -1670,8 +1904,8 @@ const Compromiso = () => {
               {/* Justo antes del historial de pagos, muestra el resumen de saldos como una tabla de una sola fila */}
           
 
-              {/* Tabla de control de pagos mensual */}
-              {compromiso && (
+              {/* Tabla de control de pagos mensual - Solo mostrar si hay inscripción seleccionada */}
+              {compromiso && inscripcionSeleccionada && !mostrarInscripciones && (
                 <div className="card mb-3">
                   <div className="card-header bg-secondary text-white">Control de Pagos Mensuales</div>
                   <div className="card-body p-0">
@@ -1800,8 +2034,8 @@ const Compromiso = () => {
               )}
 
 
-              {/* Botón para abrir modal de pago */}
-              {compromiso && (
+              {/* Botón para abrir modal de pago - Solo mostrar si hay inscripción seleccionada */}
+              {compromiso && inscripcionSeleccionada && !mostrarInscripciones && (
                 <div className="card mb-3">
                   <div className="card-body text-center">
                     <button 
@@ -2002,7 +2236,7 @@ const Compromiso = () => {
           setShowModal(false); 
           if (inscripcionSeleccionada) {
             await cargarCompromiso(inscripcionSeleccionada.id);
-            await cargarInscripciones(form.id);
+            await cargarInscripciones(form.id, true);
           }
         }} 
         form={form} 

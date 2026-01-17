@@ -1,41 +1,53 @@
-# Node/Monorepo ignores
+# Dependencias
 node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Archivos de entorno
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Archivos de build y distribución
+dist/
+build/
+dev-dist/
 *.log
 logs/
+
+# Archivos temporales
+temp/
+tmp/
+*.tmp
+*.temp
+
+# Archivos de base de datos
+*.db
+*.sqlite
+*.sqlite3
+
+# Archivos del sistema operativo
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
+desktop.ini
 
-# Environment files
-.env
-.env.*
-*.local
-
-# Build outputs
-build/
-dist/
-.cache/
-coverage/
-
-# Frontend (Vite/React)
-frontend/node_modules/
-frontend/dist/
-frontend/.env
-frontend/.env.*
-
-# Backend (Node/Express)
-backend/node_modules/
-backend/.env
-backend/.env.*
-backend/logs/
-
-# IDE/Editor
+# Archivos de IDEs
 .vscode/
 .idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
 
-# Others
-npm-debug.log*
-yarn-error.log
-lerna-debug.log*
-
-# Keep database dump (BASE_ACTUAL.sql) tracked
-# (No ignore rule for .sql files)
+# Archivos específicos del proyecto
+logs_consultas.json

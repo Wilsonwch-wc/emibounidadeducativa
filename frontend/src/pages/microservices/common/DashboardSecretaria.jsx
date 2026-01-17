@@ -196,8 +196,8 @@ const DashboardSecretaria = () => {
                   <div className="card-body d-flex align-items-center">
                     <i className="fas fa-shopping-cart text-success me-3"></i>
                     <div>
-                      <div className="fw-bold">Adquisición de Servicios</div>
-                      <small className="text-muted">Gestionar servicios para estudiantes</small>
+                      <div className="fw-bold">Apoyo Escolar</div>
+                      <small className="text-muted">Gestionar apoyo escolar para estudiantes</small>
                     </div>
                   </div>
                 </div>
