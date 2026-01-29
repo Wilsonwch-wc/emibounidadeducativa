@@ -1,9 +1,5 @@
-2026/01/15-09:46:25.942 484c Creating DB C:\Users\wilson\Desktop\UnidadEducativaEMI\backend\.wwebjs_auth\session\Default\Local Storage\leveldb since it was missing.
-2026/01/15-09:46:25.986 484c Reusing MANIFEST C:\Users\wilson\Desktop\UnidadEducativaEMI\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/MANIFEST-000001
-2026/01/15-09:46:25.987 484c Recovering log #16
-2026/01/15-09:46:25.988 484c Reusing old log C:\Users\wilson\Desktop\UnidadEducativaEMI\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/000016.log 
-2026/01/15-09:46:25.988 484c Delete type=2 #5
-2026/01/15-09:46:25.989 484c Delete type=2 #8
-2026/01/15-09:46:25.989 484c Delete type=2 #11
-2026/01/15-09:46:25.989 484c Delete type=2 #14
-2026/01/15-09:46:25.989 484c Delete type=2 #17
+2026/01/28-20:00:15.260 4a88 Reusing MANIFEST C:\Users\wilson\Desktop\UnidadEducativaEMI\backend\.wwebjs_auth\session\Default\Local Storage\leveldb/MANIFEST-000001
+2026/01/28-20:00:15.274 4a88 Recovering log #4
+2026/01/28-20:00:15.276 4a88 Level-0 table #6: started
+2026/01/28-20:00:15.296 4a88 Level-0 table #6: 14544 bytes OK
+2026/01/28-20:00:15.311 4a88 Delete type=0 #4

@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import WhatsAppPDFSender from '../../../components/WhatsAppPDFSender';
 import NotificationModal from '../../../components/NotificationModal';
 import ModoDispositivo from '../../../components/modoDispositivo.jsx';
-import PendingRequestsModal from '../../../components/PendingRequestsModal';
 import { useNotification } from '../../../hooks/useNotification';
 import { useOfflineSync } from '../../../hooks/useOfflineSync';
+import { getPendingRequests } from '../../../utils/offlineStorage';
 import AuthService from '../../../services/authService';
 
 function ListaInscriptos() {
@@ -17,7 +17,7 @@ function ListaInscriptos() {
       'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
       'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
     ];
-    
+
     return meses.sort((a, b) => {
       const indexA = ordenMeses.indexOf(a.toLowerCase());
       const indexB = ordenMeses.indexOf(b.toLowerCase());
@@ -67,11 +67,123 @@ function ListaInscriptos() {
 
   // Estados para el modal de preinscripción
   const [showPreinscripcionModal, setShowPreinscripcionModal] = useState(false);
-  const [showPendingRequestsModal, setShowPendingRequestsModal] = useState(false);
-  
   // Hook para detectar estado offline y requests pendientes
-  const { isOnline, pendingCount } = useOfflineSync();
+  const { isOnline, pendingCount, updatePendingCount } = useOfflineSync();
   
+  // Estado para datos pendientes
+  const [pendingRequests, setPendingRequests] = useState([]);
+  const [loadingPending, setLoadingPending] = useState(false);
+
+  // Función para obtener información del estudiante desde el body
+  const getStudentInfo = (body) => {
+    if (!body) return null;
+    try {
+      // El body puede venir como string o como objeto
+      let parsed = body;
+      if (typeof body === 'string') {
+        try {
+          parsed = JSON.parse(body);
+        } catch (e) {
+          // Si no se puede parsear, intentar como objeto directo
+          console.warn('No se pudo parsear body como JSON:', e);
+          return null;
+        }
+      }
+      
+      // Verificar si tiene datos de estudiante
+      if (parsed && (parsed.nombre || parsed.apellido_paterno || parsed.ci_estudiante)) {
+        return {
+          nombre: parsed.nombre || '',
+          apellidoPaterno: parsed.apellido_paterno || '',
+          apellidoMaterno: parsed.apellido_materno || '',
+          ci: parsed.ci_estudiante || parsed.ci || 'N/A',
+          codigo: parsed.codigo_estudiante || parsed.codigo || 'N/A',
+          fechaNacimiento: parsed.fecha_nacimiento || 'N/A',
+          genero: parsed.genero || 'N/A'
+        };
+      }
+      return null;
+    } catch (e) {
+      console.error('Error obteniendo información del estudiante:', e);
+      return null;
+    }
+  };
+
+  // Función para obtener tipo de request
+  const getRequestType = (url, method) => {
+    const urlLower = url.toLowerCase();
+    const methodUpper = method?.toUpperCase() || 'GET';
+
+    if (urlLower.includes('/estudiantes') && methodUpper === 'POST') {
+      return { type: 'Registro de Estudiante', icon: '👤', color: 'primary' };
+    }
+    if (urlLower.includes('/inscripciones') && methodUpper === 'POST') {
+      return { type: 'Preinscripción', icon: '📝', color: 'info' };
+    }
+    if (urlLower.includes('/pagos-realizados') || (urlLower.includes('/pagos') && methodUpper === 'POST')) {
+      return { type: 'Registro de Pago', icon: '💰', color: 'success' };
+    }
+    if (urlLower.includes('/compromiso-economico') && methodUpper === 'POST') {
+      return { type: 'Compromiso Económico', icon: '📋', color: 'warning' };
+    }
+    return { type: 'Operación', icon: '📌', color: 'secondary' };
+  };
+
+  // Función para formatear fecha
+  const formatDate = (timestamp) => {
+    if (!timestamp) return 'N/A';
+    const date = new Date(timestamp);
+    return date.toLocaleString('es-ES', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  };
+
+  // Cargar requests pendientes
+  const loadPendingRequests = async () => {
+    try {
+      setLoadingPending(true);
+      const requests = await getPendingRequests();
+      setPendingRequests(requests || []);
+    } catch (error) {
+      console.error('Error cargando requests pendientes:', error);
+      setPendingRequests([]);
+    } finally {
+      setLoadingPending(false);
+    }
+  };
+
+  // Cargar requests pendientes cuando cambia el contador o el estado offline
+  useEffect(() => {
+    if (!isOnline || pendingCount > 0) {
+      loadPendingRequests();
+      // Actualizar cada 3 segundos cuando hay datos pendientes (más frecuente)
+      const interval = setInterval(loadPendingRequests, 3000);
+      return () => clearInterval(interval);
+    } else {
+      setPendingRequests([]);
+    }
+  }, [isOnline, pendingCount]);
+
+  // También escuchar eventos personalizados cuando se guarda un nuevo request
+  useEffect(() => {
+    const handleRequestSaved = () => {
+      setTimeout(() => {
+        updatePendingCount();
+        loadPendingRequests();
+      }, 500);
+    };
+
+    window.addEventListener('offline-request-saved', handleRequestSaved);
+    return () => {
+      window.removeEventListener('offline-request-saved', handleRequestSaved);
+    };
+  }, [updatePendingCount]);
+
+
   const [busquedaEstudiante, setBusquedaEstudiante] = useState('');
   const [sugerenciasEstudiantes, setSugerenciasEstudiantes] = useState([]);
   const [mostrarSugerencias, setMostrarSugerencias] = useState(false);
@@ -141,7 +253,12 @@ function ListaInscriptos() {
     telefono_autorizado2: '',
     alergias: '',
     vacunas: '',
-    seguro_medico: ''
+    seguro_medico: '',
+    // ✅ NUEVO: Checkboxes WhatsApp
+    whatsapp_domicilio_padre: false,
+    whatsapp_oficina_padre: false,
+    whatsapp_domicilio_madre: false,
+    whatsapp_oficina_madre: false
   });
 
   // Estados para WhatsApp
@@ -151,6 +268,15 @@ function ListaInscriptos() {
 
   // Hook para notificaciones
   const { notification, showSuccess, showError, hideNotification } = useNotification();
+  
+  // Referencias estables para evitar problemas de inicialización
+  const showSuccessRef = useRef(showSuccess);
+  const cargarInscriptosRef = useRef(null);
+  
+  // Actualizar referencias cuando cambian
+  useEffect(() => {
+    showSuccessRef.current = showSuccess;
+  }, [showSuccess]);
 
   // Función para manejar cambios de filtro
   const handleFiltroChange = (filtro) => {
@@ -163,7 +289,7 @@ function ListaInscriptos() {
     // Obtener información del usuario para el menú hamburguesa
     const user = AuthService.getUser();
     setUserInfo(user);
-    
+
     cargarInscriptos();
     cargarEstudiantesBasicos(); // Cargar estudiantes básicos para el buscador
   }, []);
@@ -215,14 +341,14 @@ function ListaInscriptos() {
       const url = filtro
         ? `${base}?filtro=${encodeURIComponent(filtro)}&anio=${encodeURIComponent(selectedYear)}&incluir_concluidos=1`
         : `${base}?anio=${encodeURIComponent(selectedYear)}&incluir_concluidos=1`;
-      
+
       const response = await fetch(url, {
         headers: {
           'Authorization': `Bearer ${token}`
         }
       });
       const data = await response.json();
-      
+
       if (response.ok) {
         setInscriptos(data);
       } else {
@@ -234,6 +360,57 @@ function ListaInscriptos() {
       setLoading(false);
     }
   };
+  
+  // Actualizar referencia de cargarInscriptos directamente (sin useEffect para evitar loops)
+  cargarInscriptosRef.current = cargarInscriptos;
+
+  // Escuchar cuando se completa la sincronización de datos pendientes
+  // Usar referencias para evitar problemas de inicialización
+  useEffect(() => {
+    const handleSyncCompleted = (event) => {
+      try {
+        const { success, failed } = event.detail || {};
+        
+        if (success > 0) {
+          // Usar referencia para showSuccess
+          if (showSuccessRef.current && typeof showSuccessRef.current === 'function') {
+            showSuccessRef.current(
+              'Sincronización Completada', 
+              `${success} operación(es) sincronizada(s) exitosamente${failed > 0 ? `. ${failed} operación(es) fallaron.` : '.'}`
+            );
+          }
+          
+          // Esperar un momento para que el servidor procese los datos
+          setTimeout(() => {
+            try {
+              // Usar referencia para cargarInscriptos
+              if (cargarInscriptosRef.current && typeof cargarInscriptosRef.current === 'function') {
+                cargarInscriptosRef.current(filtroActivo);
+              }
+              
+              if (typeof updatePendingCount === 'function') {
+                updatePendingCount();
+              }
+              
+              if (typeof loadPendingRequests === 'function') {
+                loadPendingRequests();
+              }
+            } catch (error) {
+              console.error('Error al actualizar después de sincronización:', error);
+            }
+          }, 1000); // Esperar 1 segundo para dar tiempo al servidor
+        }
+      } catch (error) {
+        console.error('Error en handleSyncCompleted:', error);
+      }
+    };
+
+    window.addEventListener('offline-sync-completed', handleSyncCompleted);
+    return () => {
+      window.removeEventListener('offline-sync-completed', handleSyncCompleted);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtroActivo, updatePendingCount]);
 
   // Lista de años (actual -1 a actual +2)
   const currentYear = new Date().getFullYear();
@@ -267,7 +444,7 @@ function ListaInscriptos() {
         }
       });
       const data = await response.json();
-      
+
       if (response.ok) {
         setEstudiantesBasicos(data);
       }
@@ -283,7 +460,7 @@ function ListaInscriptos() {
   // Cargar becas y bloques al inicio
   useEffect(() => {
     const token = localStorage.getItem('token');
-    
+
     // Cargar becas
     fetch(`http://${window.location.hostname}:3001/api/becas`, {
       headers: {
@@ -296,7 +473,7 @@ function ListaInscriptos() {
         console.error('Error cargando becas:', error);
         setBecas([]);
       });
-    
+
     // Cargar bloques
     fetch(`http://${window.location.hostname}:3001/api/bloques`, {
       headers: {
@@ -387,9 +564,10 @@ function ListaInscriptos() {
   }, [formPreinscripcion.nivel_id]);
 
   const handleChange = (e) => {
+    const { name, value, type, checked } = e.target;
     setFormData({
       ...formData,
-      [e.target.name]: e.target.value
+      [name]: type === 'checkbox' ? checked : value
     });
   };
 
@@ -399,7 +577,7 @@ function ListaInscriptos() {
       // Validar campos requeridos del paso 1
       const requiredFields = ['codigo_estudiante', 'nombre', 'apellido_paterno', 'apellido_materno', 'ci_estudiante', 'fecha_nacimiento', 'lugar_nacimiento', 'direccion', 'genero'];
       const missingFields = requiredFields.filter(field => !formData[field] || formData[field].trim() === '');
-      
+
       if (missingFields.length > 0) {
         showError('Campos requeridos', 'Por favor complete todos los campos marcados con * antes de continuar.');
         return false;
@@ -438,12 +616,34 @@ function ListaInscriptos() {
       try {
         // Obtener todos los datos del estudiante desde el backend
         const token = localStorage.getItem('token');
+        // Fetch para datos del estudiante
         const response = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${inscripto.id}`, {
           headers: {
             'Authorization': `Bearer ${token}`
           }
         });
         const data = await response.json();
+
+        // ✅ NUEVO: Fetch para estados de WhatsApp
+        let estadosWhatsApp = {
+          whatsapp_domicilio_padre: false,
+          whatsapp_oficina_padre: false,
+          whatsapp_domicilio_madre: false,
+          whatsapp_oficina_madre: false
+        };
+
+        try {
+          const respWA = await fetch(`http://${window.location.hostname}:3001/api/contacto-aviso/${inscripto.id}`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          });
+          const dataWA = await respWA.json();
+          if (dataWA.ok && dataWA.estados) {
+            estadosWhatsApp = dataWA.estados;
+          }
+        } catch (waErr) {
+          console.error('Error cargando estados WhatsApp:', waErr);
+        }
+
         if (response.ok) {
           // Setear formData y mostrar modal (solo datos generales del estudiante)
           setTimeout(() => {
@@ -481,7 +681,9 @@ function ListaInscriptos() {
               alergias: data.alergias || '',
               vacunas: data.vacunas || '',
               seguro_medico: data.seguro_medico || '',
-              ci_estudiante: data.ci_estudiante || ''
+              ci_estudiante: data.ci_estudiante || '',
+              // Unir estados de WhatsApp
+              ...estadosWhatsApp
             };
             setEditingInscripto(data);
             setFormData(formDataCompleto);
@@ -504,14 +706,14 @@ function ListaInscriptos() {
         nombre: '', apellido_paterno: '', apellido_materno: '', fecha_nacimiento: '', lugar_nacimiento: '', direccion: '',
         genero: '', codigo_estudiante: '', nombre_padre: '', apellido_padre: '',
         ci_padre: '', tipo_ci_padre: 'ci', extension_ci_padre: '', profesion_padre: '', lugar_trabajo_padre: '', telefono_domicilio_padre: '', telefono_oficina_padre: '', nombre_madre: '', apellido_madre: '',
-        ci_madre: '', tipo_ci_madre: 'ci', extension_ci_madre: '', profesion_madre: '', lugar_trabajo_madre: '', telefono_domicilio_madre: '', telefono_oficina_madre: '', 
+        ci_madre: '', tipo_ci_madre: 'ci', extension_ci_madre: '', profesion_madre: '', lugar_trabajo_madre: '', telefono_domicilio_madre: '', telefono_oficina_madre: '',
         nombre_autorizado1: '',
-       telefono_autorizado1: '',
-       nombre_autorizado2: '',
-       telefono_autorizado2: '',
-      alergias: '',
-      vacunas: '',
-      seguro_medico: '', ci_estudiante: ''
+        telefono_autorizado1: '',
+        nombre_autorizado2: '',
+        telefono_autorizado2: '',
+        alergias: '',
+        vacunas: '',
+        seguro_medico: '', ci_estudiante: ''
       });
       setShowModal(true);
       setCurrentStep(1); // Resetear al paso 1 al abrir modal para nuevo estudiante
@@ -538,23 +740,23 @@ function ListaInscriptos() {
       genero: '',
       direccion: '',
       codigo_estudiante: '',
-      nombre_padre: '', 
-      apellido_padre: '', 
-      ci_padre: '', 
+      nombre_padre: '',
+      apellido_padre: '',
+      ci_padre: '',
       tipo_ci_padre: 'ci',
       extension_ci_padre: '',
-      profesion_padre: '', 
+      profesion_padre: '',
       lugar_trabajo_padre: '',
-      telefono_domicilio_padre: '', 
+      telefono_domicilio_padre: '',
       telefono_oficina_padre: '',
-      nombre_madre: '', 
-      apellido_madre: '', 
-      ci_madre: '', 
+      nombre_madre: '',
+      apellido_madre: '',
+      ci_madre: '',
       tipo_ci_madre: 'ci',
       extension_ci_madre: '',
-      profesion_madre: '', 
+      profesion_madre: '',
       lugar_trabajo_madre: '',
-      telefono_domicilio_madre: '', 
+      telefono_domicilio_madre: '',
       telefono_oficina_madre: '',
       nombre_autorizado1: '',
       telefono_autorizado1: '',
@@ -569,77 +771,82 @@ function ListaInscriptos() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    
+
     // Verificar que el modal esté abierto
     if (!showModal) {
       return;
     }
-    
+
     // Si no está editando y no está en el paso 3, no hacer submit
     if (!editingInscripto && currentStep !== 3) {
       // Si se intenta hacer submit antes del paso 3, avanzar al siguiente paso
       nextStep();
       return;
     }
-    
+
     // CRÍTICO: Si no está editando y estamos en el paso 3, solo permitir submit si allowSubmit es true
     if (!editingInscripto && currentStep === 3 && !allowSubmit) {
       return;
     }
-    
+
     // Validar que realmente estamos en el paso 3 antes de enviar
     if (!editingInscripto && currentStep !== 3) {
       return;
     }
-    
+
     if (editingInscripto) {
       setPendingSubmit(true);
       setShowUpdateModal(true);
       return;
     }
-    
+
     // Solo proceder si estamos en el paso 3 y allowSubmit es true
-  if (currentStep === 3 && allowSubmit && !isSubmitting) {
+    if (currentStep === 3 && allowSubmit && !isSubmitting) {
       // Prevenir múltiples submits simultáneos
       setIsSubmitting(true);
       setAllowSubmit(false); // Resetear el flag INMEDIATAMENTE
-      
+
       try {
-      const token = localStorage.getItem('token');
-      const url = 'http://' + window.location.hostname + ':3001/api/estudiantes';
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(formData)
-      });
-      const data = await response.json();
-      
-      // Verificar si es una respuesta offline (guardada para sincronización)
-      if (response.status === 202 && data.offline && data.saved) {
-        showSuccess('Operación guardada', data.message || 'Se guardó correctamente. Se sincronizará automáticamente cuando vuelva la conexión.');
-        cerrarModal();
-        setIsSubmitting(false);
-        // No recargar la lista porque aún no está en el servidor
-        return; // Salir temprano para evitar procesamiento adicional
-      }
-      
-      if (data.ok) {
-        showSuccess('Estudiante registrado', 'Estudiante registrado exitosamente');
-        cerrarModal();
-        cargarInscriptos();
-        setIsSubmitting(false);
-      } else {
-        const detalle = (data.sqlError || data.error || data.message || 'Error desconocido');
-        showError('Error al registrar', `Error al registrar estudiante (HTTP ${response.status}): ${detalle}`);
-        setIsSubmitting(false);
-      }
+        const token = localStorage.getItem('token');
+        const url = 'http://' + window.location.hostname + ':3001/api/estudiantes';
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify(formData)
+        });
+        const data = await response.json();
+
+        // Verificar si es una respuesta offline (guardada para sincronización)
+        if (response.status === 202 && data.offline && data.saved) {
+          showSuccess('Operación guardada', data.message || 'Se guardó correctamente. Se sincronizará automáticamente cuando vuelva la conexión.');
+          cerrarModal();
+          setIsSubmitting(false);
+          // Actualizar contador y cargar requests pendientes
+          updatePendingCount();
+          setTimeout(() => {
+            loadPendingRequests();
+          }, 500);
+          // No recargar la lista porque aún no está en el servidor
+          return; // Salir temprano para evitar procesamiento adicional
+        }
+
+        if (data.ok) {
+          showSuccess('Estudiante registrado', 'Estudiante registrado exitosamente');
+          cerrarModal();
+          cargarInscriptos();
+          setIsSubmitting(false);
+        } else {
+          const detalle = (data.sqlError || data.error || data.message || 'Error desconocido');
+          showError('Error al registrar', `Error al registrar estudiante (HTTP ${response.status}): ${detalle}`);
+          setIsSubmitting(false);
+        }
       } catch (error) {
         // Si el error es de conexión, puede que se haya guardado offline
         // Verificar si hay requests pendientes antes de mostrar error
-        
+
         // Si es un error de conexión, puede que se haya guardado offline
         if (error.message && (error.message.includes('Failed to fetch') || error.message.includes('ERR_CONNECTION_REFUSED') || error.message.includes('network'))) {
           // El offlineFetch debería haberlo manejado, pero por si acaso
@@ -660,14 +867,14 @@ function ListaInscriptos() {
     const lugares = ['La Paz', 'Santa Cruz', 'Cochabamba', 'Oruro', 'Potosí', 'Tarija', 'Sucre', 'Beni', 'Pando'];
     const profesiones = ['Ingeniero', 'Médico', 'Profesor', 'Abogado', 'Contador', 'Comerciante', 'Técnico', 'Enfermera'];
     const empresas = ['YPFB', 'ENDE', 'Banco Nacional', 'Universidad Mayor', 'Hospital Central', 'Ministerio de Educación'];
-    
+
     const randomNombre = nombres[Math.floor(Math.random() * nombres.length)];
     const randomApellidoP = apellidos[Math.floor(Math.random() * apellidos.length)];
     const randomApellidoM = apellidos[Math.floor(Math.random() * apellidos.length)];
     const randomCI = Math.floor(Math.random() * 9000000) + 1000000;
     const randomFecha = new Date(2010 + Math.floor(Math.random() * 8), Math.floor(Math.random() * 12), Math.floor(Math.random() * 28) + 1);
     const fechaFormateada = randomFecha.toISOString().split('T')[0];
-    
+
     setFormData({
       nombre: randomNombre,
       apellido_paterno: randomApellidoP,
@@ -700,6 +907,97 @@ function ListaInscriptos() {
       vacunas: 'BCG, DPT, Polio, Sarampión, Hepatitis B',
       seguro_medico: Math.random() > 0.5 ? 'CNS' : 'Seguro Privado'
     });
+  };
+
+  // ===== NUEVO: Buscar datos del padre/madre por CI =====
+  // Permite autocompletar datos al registrar hermanos
+  const buscarDatosPadrePorCI = async (ci, tipo) => {
+    if (!ci || ci.length < 5) {
+      showError('CI inválido', 'Por favor ingrese un CI válido (mínimo 5 dígitos)');
+      return;
+    }
+
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/buscar-padre-por-ci/${ci}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await response.json();
+
+      if (data.encontrado) {
+        // Autocompletar campos según el tipo (padre o madre)
+        const datosEncontrados = data.datos;
+
+        if (tipo === 'padre' && datosEncontrados.nombre_padre) {
+          setFormData(prev => ({
+            ...prev,
+            nombre_padre: datosEncontrados.nombre_padre || prev.nombre_padre,
+            apellido_padre: datosEncontrados.apellido_padre || prev.apellido_padre,
+            ci_padre: datosEncontrados.ci_padre || prev.ci_padre,
+            tipo_ci_padre: datosEncontrados.tipo_ci_padre || prev.tipo_ci_padre || 'ci',
+            extension_ci_padre: datosEncontrados.extension_ci_padre || prev.extension_ci_padre,
+            profesion_padre: datosEncontrados.profesion_padre || prev.profesion_padre,
+            lugar_trabajo_padre: datosEncontrados.lugar_trabajo_padre || prev.lugar_trabajo_padre,
+            telefono_domicilio_padre: datosEncontrados.telefono_domicilio_padre || prev.telefono_domicilio_padre,
+            telefono_oficina_padre: datosEncontrados.telefono_oficina_padre || prev.telefono_oficina_padre,
+            // También autocompletar datos de la madre si existen
+            nombre_madre: datosEncontrados.nombre_madre || prev.nombre_madre,
+            apellido_madre: datosEncontrados.apellido_madre || prev.apellido_madre,
+            ci_madre: datosEncontrados.ci_madre || prev.ci_madre,
+            tipo_ci_madre: datosEncontrados.tipo_ci_madre || prev.tipo_ci_madre || 'ci',
+            extension_ci_madre: datosEncontrados.extension_ci_madre || prev.extension_ci_madre,
+            profesion_madre: datosEncontrados.profesion_madre || prev.profesion_madre,
+            lugar_trabajo_madre: datosEncontrados.lugar_trabajo_madre || prev.lugar_trabajo_madre,
+            telefono_domicilio_madre: datosEncontrados.telefono_domicilio_madre || prev.telefono_domicilio_madre,
+            telefono_oficina_madre: datosEncontrados.telefono_oficina_madre || prev.telefono_oficina_madre,
+            // Dirección y autorizados
+            direccion: datosEncontrados.direccion || prev.direccion,
+            nombre_autorizado1: datosEncontrados.nombre_autorizado1 || prev.nombre_autorizado1,
+            telefono_autorizado1: datosEncontrados.telefono_autorizado1 || prev.telefono_autorizado1,
+            nombre_autorizado2: datosEncontrados.nombre_autorizado2 || prev.nombre_autorizado2,
+            telefono_autorizado2: datosEncontrados.telefono_autorizado2 || prev.telefono_autorizado2
+          }));
+          showSuccess('✅ Datos encontrados', `Se completaron automáticamente los datos del padre/madre. ${data.totalHijos > 1 ? `Este padre ya tiene ${data.totalHijos - 1} hijo(s) registrado(s).` : ''}`);
+        } else if (tipo === 'madre' && datosEncontrados.nombre_madre) {
+          setFormData(prev => ({
+            ...prev,
+            nombre_madre: datosEncontrados.nombre_madre || prev.nombre_madre,
+            apellido_madre: datosEncontrados.apellido_madre || prev.apellido_madre,
+            ci_madre: datosEncontrados.ci_madre || prev.ci_madre,
+            tipo_ci_madre: datosEncontrados.tipo_ci_madre || prev.tipo_ci_madre || 'ci',
+            extension_ci_madre: datosEncontrados.extension_ci_madre || prev.extension_ci_madre,
+            profesion_madre: datosEncontrados.profesion_madre || prev.profesion_madre,
+            lugar_trabajo_madre: datosEncontrados.lugar_trabajo_madre || prev.lugar_trabajo_madre,
+            telefono_domicilio_madre: datosEncontrados.telefono_domicilio_madre || prev.telefono_domicilio_madre,
+            telefono_oficina_madre: datosEncontrados.telefono_oficina_madre || prev.telefono_oficina_madre,
+            // También autocompletar datos del padre si existen
+            nombre_padre: datosEncontrados.nombre_padre || prev.nombre_padre,
+            apellido_padre: datosEncontrados.apellido_padre || prev.apellido_padre,
+            ci_padre: datosEncontrados.ci_padre || prev.ci_padre,
+            tipo_ci_padre: datosEncontrados.tipo_ci_padre || prev.tipo_ci_padre || 'ci',
+            extension_ci_padre: datosEncontrados.extension_ci_padre || prev.extension_ci_padre,
+            profesion_padre: datosEncontrados.profesion_padre || prev.profesion_padre,
+            lugar_trabajo_padre: datosEncontrados.lugar_trabajo_padre || prev.lugar_trabajo_padre,
+            telefono_domicilio_padre: datosEncontrados.telefono_domicilio_padre || prev.telefono_domicilio_padre,
+            telefono_oficina_padre: datosEncontrados.telefono_oficina_padre || prev.telefono_oficina_padre,
+            // Dirección y autorizados
+            direccion: datosEncontrados.direccion || prev.direccion,
+            nombre_autorizado1: datosEncontrados.nombre_autorizado1 || prev.nombre_autorizado1,
+            telefono_autorizado1: datosEncontrados.telefono_autorizado1 || prev.telefono_autorizado1,
+            nombre_autorizado2: datosEncontrados.nombre_autorizado2 || prev.nombre_autorizado2,
+            telefono_autorizado2: datosEncontrados.telefono_autorizado2 || prev.telefono_autorizado2
+          }));
+          showSuccess('✅ Datos encontrados', `Se completaron automáticamente los datos del padre/madre. ${data.totalHijos > 1 ? `Este padre ya tiene ${data.totalHijos - 1} hijo(s) registrado(s).` : ''}`);
+        } else {
+          showError('No se encontraron datos', 'El CI fue encontrado pero no tiene datos del padre/madre correspondiente.');
+        }
+      } else {
+        showError('No encontrado', data.mensaje || 'No se encontró ningún padre/madre con ese CI en el sistema.');
+      }
+    } catch (error) {
+      console.error('Error buscando datos del padre por CI:', error);
+      showError('Error de conexión', 'No se pudo conectar con el servidor para buscar los datos.');
+    }
   };
 
   const confirmUpdate = async () => {
@@ -754,7 +1052,10 @@ function ListaInscriptos() {
         });
         const data = await response.json();
         if (data.ok) {
-          showSuccess('Estudiante eliminado', 'Estudiante eliminado exitosamente');
+          const mensaje = data.eliminado 
+            ? `Estudiante "${data.eliminado.estudiante}" y todos sus datos relacionados eliminados exitosamente:\n\n${data.eliminado.datos_eliminados.map(d => `• ${d}`).join('\n')}`
+            : 'Estudiante y todos sus datos relacionados eliminados exitosamente';
+          showSuccess('Eliminación Completa', mensaje);
           cargarInscriptos();
         } else {
           showError('Error al eliminar', 'Error al eliminar estudiante: ' + (data.message || 'Error desconocido'));
@@ -843,10 +1144,10 @@ function ListaInscriptos() {
 
           const fechaFormateada = inscripcion.fecha_inscripcion
             ? new Date(inscripcion.fecha_inscripcion).toLocaleDateString('es-ES', {
-                year: 'numeric',
-                month: 'long',
-                day: 'numeric'
-              })
+              year: 'numeric',
+              month: 'long',
+              day: 'numeric'
+            })
             : 'Fecha no disponible';
 
           showError(
@@ -881,7 +1182,7 @@ function ListaInscriptos() {
     setMostrarSugerencias(false);
     setInscripcionExistente(null);
     setSugerenciasAgente([]);
-    
+
     // Obtener sugerencias del agente inteligente
     cargarSugerenciasAgente(estudiante.id);
   };
@@ -895,12 +1196,12 @@ function ListaInscriptos() {
           'Authorization': `Bearer ${token}`
         }
       });
-      
+
       const data = await response.json();
-      
+
       if (data.ok && data.sugerencias && data.sugerencias.length > 0) {
         setSugerenciasAgente(data.sugerencias);
-        
+
         // Auto-completar campos si hay sugerencias
         if (data.siguiente_nivel) {
           setFormPreinscripcion(prev => ({
@@ -908,7 +1209,7 @@ function ListaInscriptos() {
             nivel_id: data.siguiente_nivel.id.toString()
           }));
         }
-        
+
         // Aplicar sugerencias de turno y beca
         data.sugerencias.forEach(sug => {
           if (sug.tipo === 'turno' && sug.valor) {
@@ -946,12 +1247,12 @@ function ListaInscriptos() {
     const { name, value } = e.target;
     setFormPreinscripcion(prev => {
       const newForm = { ...prev, [name]: value };
-      
+
       // Si se cambia la beca, limpiar los meses seleccionados
       if (newForm.id_beca !== prev.id_beca) {
         newForm.meses_beca = [];
       }
-      
+
       return newForm;
     });
   };
@@ -991,7 +1292,7 @@ function ListaInscriptos() {
   const calcularPrevio = () => {
     const nivelSeleccionado = niveles.find(n => n.id == formPreinscripcion.nivel_id);
     const becaSeleccionada = becas.find(b => b.id == formPreinscripcion.id_beca);
-    
+
     if (!nivelSeleccionado) {
       setCalculoPrevio({
         precioNivel: 0,
@@ -1011,11 +1312,11 @@ function ListaInscriptos() {
     const todosLosMeses = getMesesDisponibles();
     const cuotaMensual = precioNivel / todosLosMeses.length; // Dividir según la duración real del nivel
     const descuentoPorcentaje = becaSeleccionada ? Number(becaSeleccionada.descuento) / 100 : 0;
-    
+
     // Separar meses con y sin descuento
     const mesesConDescuento = formPreinscripcion.meses_beca.filter(mes => todosLosMeses.includes(mes));
     const mesesSinDescuento = todosLosMeses.filter(mes => !formPreinscripcion.meses_beca.includes(mes));
-    
+
     // Calcular totales
     const totalConDescuento = mesesConDescuento.length * (cuotaMensual * (1 - descuentoPorcentaje));
     const totalSinDescuento = mesesSinDescuento.length * cuotaMensual;
@@ -1036,7 +1337,7 @@ function ListaInscriptos() {
 
   const handleSubmitPreinscripcion = async (e) => {
     e.preventDefault();
-    
+
     if (!estudianteSeleccionado) {
       showError('Error', 'Debe seleccionar un estudiante');
       return;
@@ -1070,7 +1371,7 @@ function ListaInscriptos() {
         })
       });
       const data = await response.json();
-      
+
       // Verificar si es una respuesta offline (guardada para sincronización)
       if (response.status === 202 && data.offline && data.saved) {
         showSuccess('Preinscripción guardada', data.message || 'Se guardó correctamente. Se sincronizará automáticamente cuando vuelva la conexión.');
@@ -1078,7 +1379,7 @@ function ListaInscriptos() {
         // No recargar la lista porque aún no está en el servidor
         return; // Salir temprano para evitar procesamiento adicional
       }
-      
+
       if (data.ok) {
         showSuccess('Preinscripción exitosa', 'Estudiante inscrito en el nuevo curso exitosamente');
         // Generar automáticamente PDFs: Formulario de Inscripción y Plan de Pagos
@@ -1100,7 +1401,7 @@ function ListaInscriptos() {
             day: 'numeric'
           });
           showError(
-            'Inscripción Duplicada', 
+            'Inscripción Duplicada',
             `⚠️ El estudiante ya cuenta con una inscripción activa para este año.\n\n` +
             `📅 Fecha de inscripción: ${fechaFormateada}\n` +
             `${inscripcion.nivel ? `📚 Nivel: ${inscripcion.nivel}` : ''}\n` +
@@ -1115,7 +1416,7 @@ function ListaInscriptos() {
       // Si el error es de conexión, puede que se haya guardado offline
       // El offlineFetch debería haberlo manejado, pero por si acaso verificamos
       if (error.message && (
-        error.message.includes('Failed to fetch') || 
+        error.message.includes('Failed to fetch') ||
         error.message.includes('ERR_CONNECTION_REFUSED') ||
         error.name === 'TypeError'
       )) {
@@ -1138,7 +1439,7 @@ function ListaInscriptos() {
       let data = null;
       try {
         data = await response.json();
-      } catch (_) {}
+      } catch (_) { }
       // Fallback si la respuesta no es OK: usar datos del estado actual
       if (!response.ok || !data) {
         data = {
@@ -1189,9 +1490,9 @@ function ListaInscriptos() {
       // Si faltan datos de Padre/Madre/Autorizados/Salud, intentar obtener perfil completo del estudiante
       try {
         const sinFamilia = !data.nombre_padre && !data.apellido_padre && !data.ci_padre &&
-                           !data.nombre_madre && !data.apellido_madre && !data.ci_madre &&
-                           !data.nombre_autorizado1 && !data.telefono_autorizado1 &&
-                           !data.seguro_medico && !data.alergias && !data.vacunas;
+          !data.nombre_madre && !data.apellido_madre && !data.ci_madre &&
+          !data.nombre_autorizado1 && !data.telefono_autorizado1 &&
+          !data.seguro_medico && !data.alergias && !data.vacunas;
         if (sinFamilia) {
           const respPerfil = await fetch(`http://${window.location.hostname}:3001/api/estudiantes/${estudianteId}`, {
             headers: { 'Authorization': `Bearer ${token}` }
@@ -1203,12 +1504,12 @@ function ListaInscriptos() {
             data = { ...data, ...perfil };
           }
         }
-      } catch (_) {}
+      } catch (_) { }
       let logoBase64 = null;
-      try { logoBase64 = await getImageBase64('/src/assets/img/logo.jpg'); } catch {}
+      try { logoBase64 = await getImageBase64('/src/assets/img/logo.jpg'); } catch { }
       const doc = new jsPDF();
       if (logoBase64) doc.addImage(logoBase64, 'JPEG', 89, 8, 32, 20);
-      doc.setFillColor(255,255,255);
+      doc.setFillColor(255, 255, 255);
       doc.rect(20, 28, 170, 14, 'F');
       doc.setFontSize(14);
       doc.text('FORMULARIO DE INSCRIPCIÓN', 105, 35, { align: 'center' });
@@ -1259,8 +1560,8 @@ function ListaInscriptos() {
         data.tipo_ci_padre === 'extranjero'
           ? 'Carnet Extranjero'
           : data.tipo_ci_padre === 'ci_extension'
-          ? 'CI con Extensión (Bolivia)'
-          : 'Carnet de Identidad';
+            ? 'CI con Extensión (Bolivia)'
+            : 'Carnet de Identidad';
       const extensionPadreTxt = data.tipo_ci_padre === 'ci_extension' ? (data.extension_ci_padre || '') : '';
       autoTable(doc, {
         startY: yPosition,
@@ -1294,8 +1595,8 @@ function ListaInscriptos() {
         data.tipo_ci_madre === 'extranjero'
           ? 'Carnet Extranjero'
           : data.tipo_ci_madre === 'ci_extension'
-          ? 'CI con Extensión (Bolivia)'
-          : 'Carnet de Identidad';
+            ? 'CI con Extensión (Bolivia)'
+            : 'Carnet de Identidad';
       const extensionMadreTxt = data.tipo_ci_madre === 'ci_extension' ? (data.extension_ci_madre || '') : '';
       autoTable(doc, {
         startY: yPosition,
@@ -1387,7 +1688,7 @@ function ListaInscriptos() {
       const doc = new jsPDF();
       let logoBase64 = null;
       getImageBase64('/src/assets/img/logo.jpg').then(b64 => { logoBase64 = b64; if (logoBase64) doc.addImage(logoBase64, 'JPEG', 89, 8, 32, 20); });
-      doc.setFillColor(255,255,255);
+      doc.setFillColor(255, 255, 255);
       doc.rect(20, 28, 170, 14, 'F');
       doc.setFontSize(14);
       doc.text('PLAN DE PAGOS - COMPROMISO ECONÓMICO', 105, 35, { align: 'center' });
@@ -1424,7 +1725,7 @@ function ListaInscriptos() {
       const filas = [];
       mesesCon.forEach(m => {
         const montoBase = calculo.cuotaMensual;
-        const monto = Math.round(montoBase * (1 - descuento/100) * 100) / 100;
+        const monto = Math.round(montoBase * (1 - descuento / 100) * 100) / 100;
         filas.push([m, `Bs ${montoBase.toFixed(2)}`, `${descuento}%`, `Bs ${monto.toFixed(2)}`]);
       });
       mesesSin.forEach(m => {
@@ -1535,15 +1836,15 @@ function ListaInscriptos() {
           logoBase64 = null;
         }
       }
-      
+
       const doc = new jsPDF();
-      
+
       // Insertar logo centrado arriba, ancho 32 y altura 20 (solo si se cargó correctamente)
       if (logoBase64) {
         doc.addImage(logoBase64, 'JPEG', 89, 8, 32, 20);
       }
       // Fondo blanco semitransparente para el título
-      doc.setFillColor(255,255,255);
+      doc.setFillColor(255, 255, 255);
       doc.rect(20, 28, 170, 14, 'F');
       // Configurar fuente y tamaños (más compacto)
       doc.setFontSize(14);
@@ -1559,16 +1860,16 @@ function ListaInscriptos() {
       // Línea separadora
       doc.line(20, 55, 190, 55);
       let yPosition = 62;
-      
+
       // Datos del Estudiante
       doc.setFontSize(11);
       doc.setFont(undefined, 'bold');
       doc.text('DATOS DEL ESTUDIANTE', 20, yPosition);
       doc.setFont(undefined, 'normal');
       doc.setFontSize(7);
-      
+
       yPosition += 6;
-      
+
       // Tabla de datos del estudiante (muy compacta)
       autoTable(doc, {
         startY: yPosition,
@@ -1594,9 +1895,9 @@ function ListaInscriptos() {
         tableWidth: 190,
         rowMinHeight: 4
       });
-      
+
       yPosition = doc.lastAutoTable.finalY + 2;
-      
+
       // Datos del Padre (muy compacto)
       yPosition += 6; // Espacio extra antes del título
       doc.setFontSize(9);
@@ -1604,15 +1905,15 @@ function ListaInscriptos() {
       doc.text('DATOS DEL PADRE', 10, yPosition);
       doc.setFont(undefined, 'normal');
       doc.setFontSize(5);
-      
+
       yPosition += 4;
-      
+
       const tipoPadreTxt =
         data.tipo_ci_padre === 'extranjero'
           ? 'Carnet Extranjero'
           : data.tipo_ci_padre === 'ci_extension'
-          ? 'CI con Extensión (Bolivia)'
-          : 'Carnet de Identidad';
+            ? 'CI con Extensión (Bolivia)'
+            : 'Carnet de Identidad';
       const extensionPadreTxt = data.tipo_ci_padre === 'ci_extension' ? (data.extension_ci_padre || '') : '';
 
       autoTable(doc, {
@@ -1634,9 +1935,9 @@ function ListaInscriptos() {
         tableWidth: 190,
         rowMinHeight: 4
       });
-      
+
       yPosition = doc.lastAutoTable.finalY + 2;
-      
+
       // Datos de la Madre (muy compacto)
       yPosition += 6; // Espacio extra antes del título
       doc.setFontSize(9);
@@ -1644,15 +1945,15 @@ function ListaInscriptos() {
       doc.text('DATOS DE LA MADRE', 10, yPosition);
       doc.setFont(undefined, 'normal');
       doc.setFontSize(5);
-      
+
       yPosition += 4;
-      
+
       const tipoMadreTxt =
         data.tipo_ci_madre === 'extranjero'
           ? 'Carnet Extranjero'
           : data.tipo_ci_madre === 'ci_extension'
-          ? 'CI con Extensión (Bolivia)'
-          : 'Carnet de Identidad';
+            ? 'CI con Extensión (Bolivia)'
+            : 'Carnet de Identidad';
       const extensionMadreTxt = data.tipo_ci_madre === 'ci_extension' ? (data.extension_ci_madre || '') : '';
 
       autoTable(doc, {
@@ -1674,9 +1975,9 @@ function ListaInscriptos() {
         tableWidth: 190,
         rowMinHeight: 4
       });
-      
+
       yPosition = doc.lastAutoTable.finalY + 2;
-      
+
       // Personas Autorizadas (muy compacto)
       yPosition += 6; // Espacio extra antes del título
       doc.setFontSize(9);
@@ -1684,9 +1985,9 @@ function ListaInscriptos() {
       doc.text('PERSONAS AUTORIZADAS', 10, yPosition);
       doc.setFont(undefined, 'normal');
       doc.setFontSize(5);
-      
+
       yPosition += 4;
-      
+
       autoTable(doc, {
         startY: yPosition,
         head: [['Campo', 'Información']],
@@ -1701,9 +2002,9 @@ function ListaInscriptos() {
         tableWidth: 190,
         rowMinHeight: 4
       });
-      
+
       yPosition = doc.lastAutoTable.finalY + 2;
-      
+
       // Salud y Otros (muy compacto)
       yPosition += 6; // Espacio extra antes del título
       doc.setFontSize(9);
@@ -1711,9 +2012,9 @@ function ListaInscriptos() {
       doc.text('SALUD Y OTROS', 10, yPosition);
       doc.setFont(undefined, 'normal');
       doc.setFontSize(5);
-      
+
       yPosition += 4;
-      
+
       autoTable(doc, {
         startY: yPosition,
         head: [['Campo', 'Información']],
@@ -1729,41 +2030,41 @@ function ListaInscriptos() {
         tableWidth: 190,
         rowMinHeight: 4
       });
-      
+
       yPosition = doc.lastAutoTable.finalY + 4;
-      
+
       // Sección de Firmas (más compacta)
       doc.setFontSize(9);
       doc.setFont(undefined, 'bold');
       doc.text('FIRMAS', 105, yPosition, { align: 'center' });
       doc.setFont(undefined, 'normal');
       doc.setFontSize(5);
-      
+
       yPosition += 6;
-      
+
       // Líneas para firmas
       doc.line(30, yPosition, 90, yPosition); // Línea para firma del tutor/padre/madre
       doc.line(120, yPosition, 180, yPosition); // Línea para firma de la unidad
-      
+
       doc.text('Firma del Tutor/Padre/Madre', 60, yPosition + 3, { align: 'center' });
       doc.text('Firma de la Unidad Educativa', 150, yPosition + 3, { align: 'center' });
-      
+
       // Información adicional (más compacta)
       yPosition += 8;
       doc.setFontSize(4);
       doc.text(`Documento generado el: ${new Date().toLocaleDateString('es-ES')}`, 10, yPosition);
       doc.text(`ID de Inscripción: ${data.id}`, 10, yPosition + 2);
-      
+
       // Generar el PDF como blob
       const pdfBlob = doc.output('blob');
 
       // Descargar automáticamente el PDF
       doc.save(`Inscripcion_${data.nombre}_${data.apellido_paterno}_${data.apellido_materno}.pdf`);
-      
+
       // Guardar el blob del PDF para WhatsApp
       setPdfBlob(pdfBlob);
       setSelectedInscripto(data);
-      
+
       return pdfBlob;
     } catch (error) {
       console.error('Error al generar PDF:', error);
@@ -1889,16 +2190,21 @@ function ListaInscriptos() {
         .estudiantes-table thead tr {
           background-color: #0d6efd !important;
         }
+        @keyframes shake {
+          0%, 100% { transform: translateX(0); }
+          10%, 30%, 50%, 70%, 90% { transform: translateX(-5px); }
+          20%, 40%, 60%, 80% { transform: translateX(5px); }
+        }
       `}</style>
       {/* Header con título y botón hamburguesa */}
       <div className="mb-4">
         <div className="d-flex justify-content-between align-items-center mb-3">
           <h2 className="mb-0">Estudiantes</h2>
-          <button 
+          <button
             className="btn btn-outline-primary d-md-none"
             onClick={() => setMenuHamburguesaVisible(true)}
-            style={{ 
-              border: 'none', 
+            style={{
+              border: 'none',
               background: 'transparent',
               fontSize: '1.5rem',
               padding: '0.5rem'
@@ -1907,7 +2213,7 @@ function ListaInscriptos() {
             <i className="fas fa-bars"></i>
           </button>
         </div>
-        
+
         {/* Botones de acción */}
         <div className="d-flex flex-column flex-md-row gap-2">
           <button className="btn btn-primary" onClick={() => abrirModal()}>
@@ -1922,7 +2228,7 @@ function ListaInscriptos() {
           <Link to="/reportes-inscripcion" className="btn btn-secondary">
             <i className="fas fa-chart-bar me-2"></i> Reportes
           </Link>
-          
+
         </div>
         {/* Controles: selector de año y buscador */}
         <div className="row g-3 mt-3 align-items-end">
@@ -1994,56 +2300,56 @@ function ListaInscriptos() {
             </div>
           ) : (
             <div className="table-responsive">
-              <table className="estudiantes-table" style={{ 
-                width: '100%', 
+              <table className="estudiantes-table" style={{
+                width: '100%',
                 borderCollapse: 'collapse',
                 backgroundColor: '#ffffff',
                 border: '1px solid #dee2e6'
               }}>
-                <thead style={{ 
-                  position: 'sticky', 
-                  top: 0, 
+                <thead style={{
+                  position: 'sticky',
+                  top: 0,
                   zIndex: 10
                 }}>
                   <tr>
-                    <th style={{ 
-                      padding: '14px 10px', 
+                    <th style={{
+                      padding: '14px 10px',
                       textAlign: 'left',
                       fontSize: '14px',
                       lineHeight: '1.5'
                     }}>Código</th>
-                    <th style={{ 
-                      padding: '14px 10px', 
+                    <th style={{
+                      padding: '14px 10px',
                       textAlign: 'left',
                       fontSize: '14px',
                       lineHeight: '1.5'
                     }}>Nombre</th>
-                    <th style={{ 
-                      padding: '14px 10px', 
+                    <th style={{
+                      padding: '14px 10px',
                       textAlign: 'left',
                       fontSize: '14px',
                       lineHeight: '1.5'
                     }}>Apellido Paterno</th>
-                    <th style={{ 
-                      padding: '14px 10px', 
+                    <th style={{
+                      padding: '14px 10px',
                       textAlign: 'left',
                       fontSize: '14px',
                       lineHeight: '1.5'
                     }}>Apellido Materno</th>
-                    <th style={{ 
-                      padding: '14px 10px', 
+                    <th style={{
+                      padding: '14px 10px',
                       textAlign: 'left',
                       fontSize: '14px',
                       lineHeight: '1.5'
                     }}>CI Estudiante</th>
-                    <th style={{ 
-                      padding: '14px 10px', 
+                    <th style={{
+                      padding: '14px 10px',
                       textAlign: 'left',
                       fontSize: '14px',
                       lineHeight: '1.5'
                     }}>Estado Inscripción</th>
-                    <th style={{ 
-                      padding: '14px 10px', 
+                    <th style={{
+                      padding: '14px 10px',
                       textAlign: 'left',
                       fontSize: '14px',
                       lineHeight: '1.5'
@@ -2056,80 +2362,80 @@ function ListaInscriptos() {
                     const indiceInicio = (paginaActual - 1) * itemsPorPagina;
                     const indiceFin = indiceInicio + itemsPorPagina;
                     const inscriptosPagina = inscriptosFiltrados.slice(indiceInicio, indiceFin);
-                    
+
                     return inscriptosPagina.map((inscripto, index) => (
-                    <tr 
-                      key={`inscripto-${inscripto.id}-${index}`}
-                      style={{ 
-                        backgroundColor: index % 2 === 0 ? '#ffffff' : '#f8f9fa',
-                        color: '#212529'
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = '#e9ecef';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = index % 2 === 0 ? '#ffffff' : '#f8f9fa';
-                      }}
-                    >
-                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.codigo_estudiante}</td>
-                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.nombre}</td>
-                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.apellido_paterno}</td>
-                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.apellido_materno}</td>
-                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.ci_estudiante}</td>
-                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>
-                        {inscripto.estado_inscripcion && inscripto.estado_inscripcion === 'activo' ? (
-                          <span className="badge bg-success">
-                            <i className="fas fa-check-circle me-1"></i>
-                            Inscripto
-                          </span>
-                        ) : (
-                          <span className="badge bg-danger">
-                            <i className="fas fa-times-circle me-1"></i>
-                            Sin Inscripción
-                          </span>
-                        )}
-                      </td>
-                      <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>
-                        {/* Botones de acciones CRUD aquí */}
-                        <div className="btn-group" role="group">
-                          <button
-                            className="btn btn-sm btn-info"
-                            onClick={() => generarPDF(inscripto)}
-                            title="Generar PDF"
-                          >
-                            <i className="fas fa-file-pdf"></i>
-                          </button>
-                          <button
-                            className="btn btn-sm btn-success"
-                            onClick={() => abrirWhatsAppModal(inscripto)}
-                            title="Enviar por WhatsApp"
-                          >
-                            <i className="fab fa-whatsapp"></i>
-                          </button>
-                          <button
-                            className="btn btn-sm btn-warning"
-                            onClick={() => abrirModal(inscripto)}
-                            title="Editar"
-                          >
-                            <i className="fas fa-edit"></i>
-                          </button>
-                          <button
-                            className="btn btn-sm btn-danger"
-                            onClick={() => eliminarInscripto(inscripto.id)}
-                            title="Eliminar"
-                          >
-                            <i className="fas fa-trash"></i>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                      <tr
+                        key={`inscripto-${inscripto.id}-${index}`}
+                        style={{
+                          backgroundColor: index % 2 === 0 ? '#ffffff' : '#f8f9fa',
+                          color: '#212529'
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.backgroundColor = '#e9ecef';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.backgroundColor = index % 2 === 0 ? '#ffffff' : '#f8f9fa';
+                        }}
+                      >
+                        <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.codigo_estudiante}</td>
+                        <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.nombre}</td>
+                        <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.apellido_paterno}</td>
+                        <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.apellido_materno}</td>
+                        <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>{inscripto.ci_estudiante}</td>
+                        <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>
+                          {inscripto.estado_inscripcion && inscripto.estado_inscripcion === 'activo' ? (
+                            <span className="badge bg-success">
+                              <i className="fas fa-check-circle me-1"></i>
+                              Inscripto
+                            </span>
+                          ) : (
+                            <span className="badge bg-danger">
+                              <i className="fas fa-times-circle me-1"></i>
+                              Sin Inscripción
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ color: '#212529', padding: '10px 8px', border: '1px solid #dee2e6' }}>
+                          {/* Botones de acciones CRUD aquí */}
+                          <div className="btn-group" role="group">
+                            <button
+                              className="btn btn-sm btn-info"
+                              onClick={() => generarPDF(inscripto)}
+                              title="Generar PDF"
+                            >
+                              <i className="fas fa-file-pdf"></i>
+                            </button>
+                            <button
+                              className="btn btn-sm btn-success"
+                              onClick={() => abrirWhatsAppModal(inscripto)}
+                              title="Enviar por WhatsApp"
+                            >
+                              <i className="fab fa-whatsapp"></i>
+                            </button>
+                            <button
+                              className="btn btn-sm btn-warning"
+                              onClick={() => abrirModal(inscripto)}
+                              title="Editar"
+                            >
+                              <i className="fas fa-edit"></i>
+                            </button>
+                            <button
+                              className="btn btn-sm btn-danger"
+                              onClick={() => eliminarInscripto(inscripto.id)}
+                              title="Eliminar"
+                            >
+                              <i className="fas fa-trash"></i>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
                     ));
                   })()}
                 </tbody>
               </table>
             </div>
           )}
-          
+
           {/* Controles de Paginación */}
           {inscriptosFiltrados.length > 8 && (
             <div className="card-footer bg-light">
@@ -2142,8 +2448,8 @@ function ListaInscriptos() {
                 <nav>
                   <ul className="pagination pagination-sm mb-0">
                     <li className={`page-item ${paginaActual === 1 ? 'disabled' : ''}`}>
-                      <button 
-                        className="page-link" 
+                      <button
+                        className="page-link"
                         onClick={() => setPaginaActual(prev => Math.max(1, prev - 1))}
                         disabled={paginaActual === 1}
                       >
@@ -2156,8 +2462,8 @@ function ListaInscriptos() {
                       if (totalPaginas <= 7 || num === 1 || num === totalPaginas || (num >= paginaActual - 1 && num <= paginaActual + 1)) {
                         return (
                           <li key={num} className={`page-item ${paginaActual === num ? 'active' : ''}`}>
-                            <button 
-                              className="page-link" 
+                            <button
+                              className="page-link"
                               onClick={() => setPaginaActual(num)}
                             >
                               {num}
@@ -2174,8 +2480,8 @@ function ListaInscriptos() {
                       return null;
                     })}
                     <li className={`page-item ${paginaActual === Math.ceil(inscriptosFiltrados.length / itemsPorPagina) ? 'disabled' : ''}`}>
-                      <button 
-                        className="page-link" 
+                      <button
+                        className="page-link"
                         onClick={() => setPaginaActual(prev => Math.min(Math.ceil(inscriptosFiltrados.length / itemsPorPagina), prev + 1))}
                         disabled={paginaActual === Math.ceil(inscriptosFiltrados.length / itemsPorPagina)}
                       >
@@ -2189,6 +2495,221 @@ function ListaInscriptos() {
           )}
         </div>
       </div>
+
+      {/* Tabla de Operaciones Pendientes - Debajo de la tabla de estudiantes */}
+      {(!isOnline || pendingCount > 0) && (
+        <div className="card mt-4 shadow-lg" style={{ 
+          border: '2px solid #ffc107',
+          borderRadius: '8px',
+          overflow: 'hidden'
+        }}>
+          <div className="card-header text-white d-flex justify-content-between align-items-center" style={{
+            background: 'linear-gradient(135deg, #ffc107 0%, #ff9800 100%)',
+            padding: '15px 20px'
+          }}>
+            <h6 className="mb-0 d-flex align-items-center" style={{ fontSize: '1.1rem', fontWeight: '600' }}>
+              <i className="fas fa-hourglass-half me-2"></i>
+              Operaciones Pendientes de Registro
+              <span className="badge bg-danger ms-2" style={{ fontSize: '0.9rem', padding: '5px 10px' }}>{pendingCount}</span>
+            </h6>
+            <button
+              type="button"
+              className="btn btn-sm btn-light"
+              onClick={loadPendingRequests}
+              disabled={loadingPending}
+              style={{ fontWeight: '500' }}
+            >
+              <i className={`fas fa-sync ${loadingPending ? 'fa-spin' : ''} me-1`}></i>
+              Actualizar
+            </button>
+          </div>
+          <div className="card-body" style={{ padding: '20px' }}>
+            <div className="alert alert-info mb-3" style={{ 
+              borderLeft: '4px solid #0dcaf0',
+              backgroundColor: '#d1ecf1'
+            }}>
+              <div className="d-flex align-items-start">
+                <i className="fas fa-info-circle me-2 mt-1" style={{ fontSize: '1.2rem' }}></i>
+                <div>
+                  <strong>Modo Offline Activo</strong>
+                  <br />
+                  <small>Los datos se guardarán localmente y se sincronizarán automáticamente cuando vuelva la conexión.</small>
+                </div>
+              </div>
+            </div>
+
+            {loadingPending ? (
+              <div className="text-center py-4">
+                <div className="spinner-border text-warning" role="status">
+                  <span className="visually-hidden">Cargando...</span>
+                </div>
+              </div>
+            ) : pendingRequests.length === 0 ? (
+              <div className="alert alert-success mb-0">
+                <i className="fas fa-check-circle me-2"></i>
+                No hay operaciones pendientes. Todo está sincronizado.
+              </div>
+            ) : (
+              <div className="table-responsive" style={{ borderRadius: '6px', overflow: 'hidden' }}>
+                <table className="table table-hover mb-0" style={{ 
+                  marginBottom: 0,
+                  backgroundColor: '#fff'
+                }}>
+                  <thead style={{
+                    background: 'linear-gradient(135deg, #343a40 0%, #495057 100%)',
+                    color: '#fff'
+                  }}>
+                    <tr>
+                      <th style={{ 
+                        padding: '12px 15px',
+                        fontWeight: '600',
+                        borderBottom: '2px solid #dee2e6'
+                      }}>Tipo</th>
+                      <th style={{ 
+                        padding: '12px 15px',
+                        fontWeight: '600',
+                        borderBottom: '2px solid #dee2e6'
+                      }}>Método</th>
+                      <th style={{ 
+                        padding: '12px 15px',
+                        fontWeight: '600',
+                        borderBottom: '2px solid #dee2e6'
+                      }}>Datos del Estudiante</th>
+                      <th style={{ 
+                        padding: '12px 15px',
+                        fontWeight: '600',
+                        borderBottom: '2px solid #dee2e6'
+                      }}>Fecha/Hora</th>
+                      <th style={{ 
+                        padding: '12px 15px',
+                        fontWeight: '600',
+                        borderBottom: '2px solid #dee2e6',
+                        textAlign: 'center'
+                      }}>Intentos</th>
+                      <th style={{ 
+                        padding: '12px 15px',
+                        fontWeight: '600',
+                        borderBottom: '2px solid #dee2e6',
+                        textAlign: 'center'
+                      }}>Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pendingRequests.map((request, index) => {
+                      const requestInfo = getRequestType(request.url, request.method);
+                      const studentInfo = getStudentInfo(request.body);
+                      return (
+                        <tr 
+                          key={request.id} 
+                          style={{
+                            backgroundColor: index % 2 === 0 ? '#ffffff' : '#f8f9fa',
+                            transition: 'background-color 0.2s'
+                          }}
+                          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#e9ecef'}
+                          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = index % 2 === 0 ? '#ffffff' : '#f8f9fa'}
+                        >
+                          <td style={{ padding: '15px', verticalAlign: 'middle' }}>
+                            <span className={`badge bg-${requestInfo.color}`} style={{ 
+                              fontSize: '0.85rem',
+                              padding: '6px 12px'
+                            }}>
+                              {requestInfo.icon} {requestInfo.type}
+                            </span>
+                          </td>
+                          <td style={{ padding: '15px', verticalAlign: 'middle' }}>
+                            <span className="badge bg-secondary" style={{ 
+                              fontSize: '0.85rem',
+                              padding: '6px 10px'
+                            }}>
+                              {request.method || 'POST'}
+                            </span>
+                          </td>
+                          <td style={{ padding: '15px', verticalAlign: 'middle' }}>
+                            {studentInfo ? (
+                              <div>
+                                <div style={{ 
+                                  fontWeight: '600',
+                                  color: '#212529',
+                                  marginBottom: '5px',
+                                  fontSize: '0.95rem'
+                                }}>
+                                  {studentInfo.nombre} {studentInfo.apellidoPaterno} {studentInfo.apellidoMaterno}
+                                </div>
+                                <div style={{ fontSize: '0.85rem', color: '#6c757d' }}>
+                                  <span className="me-3">
+                                    <i className="fas fa-id-card me-1"></i>
+                                    <strong>CI:</strong> {studentInfo.ci}
+                                  </span>
+                                  <span className="me-3">
+                                    <i className="fas fa-barcode me-1"></i>
+                                    <strong>Código:</strong> {studentInfo.codigo}
+                                  </span>
+                                  {studentInfo.fechaNacimiento !== 'N/A' && (
+                                    <span className="me-3">
+                                      <i className="fas fa-birthday-cake me-1"></i>
+                                      <strong>Nacimiento:</strong> {new Date(studentInfo.fechaNacimiento).toLocaleDateString('es-ES')}
+                                    </span>
+                                  )}
+                                  {studentInfo.genero !== 'N/A' && (
+                                    <span>
+                                      <i className="fas fa-venus-mars me-1"></i>
+                                      <strong>Género:</strong> {studentInfo.genero}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: '0.85rem', color: '#6c757d' }}>
+                                <div><strong>URL:</strong> {request.url}</div>
+                                {request.body && (
+                                  <div className="mt-1">
+                                    {typeof request.body === 'string' ? request.body.substring(0, 100) + '...' : JSON.stringify(request.body).substring(0, 100) + '...'}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: '15px', verticalAlign: 'middle' }}>
+                            <div style={{ fontSize: '0.85rem' }}>
+                              <i className="fas fa-clock me-1 text-muted"></i>
+                              {formatDate(request.timestamp)}
+                            </div>
+                          </td>
+                          <td style={{ padding: '15px', verticalAlign: 'middle', textAlign: 'center' }}>
+                            {request.retries > 0 ? (
+                              <span className="badge bg-warning text-dark" style={{ 
+                                fontSize: '0.85rem',
+                                padding: '6px 10px'
+                              }}>
+                                <i className="fas fa-redo me-1"></i>
+                                {request.retries}
+                              </span>
+                            ) : (
+                              <span className="badge bg-info" style={{ 
+                                fontSize: '0.85rem',
+                                padding: '6px 10px'
+                              }}>0</span>
+                            )}
+                          </td>
+                          <td style={{ padding: '15px', verticalAlign: 'middle', textAlign: 'center' }}>
+                            <span className="badge bg-warning text-dark" style={{ 
+                              fontSize: '0.85rem',
+                              padding: '6px 10px'
+                            }}>
+                              <i className="fas fa-hourglass-half me-1"></i>
+                              Pendiente
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Modal para crear/editar inscripto */}
       {showModal && (
@@ -2252,8 +2773,8 @@ function ListaInscriptos() {
                   {/* Botón para llenar datos aleatorios (solo para nuevos estudiantes, solo en paso 1) */}
                   {!editingInscripto && currentStep === 1 && (
                     <div className="mb-3 text-center">
-                      <button 
-                        type="button" 
+                      <button
+                        type="button"
                         className="btn btn-outline-info btn-sm"
                         onClick={llenarDatosAleatorios}
                         title="Llenar formulario con datos aleatorios para pruebas"
@@ -2273,108 +2794,108 @@ function ListaInscriptos() {
                             <i className="fas fa-id-card me-2"></i> Datos Principales del Estudiante
                           </h6>
                         </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Código Estudiante *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="codigo_estudiante"
-                        value={formData.codigo_estudiante}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Nombres *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="nombre"
-                        value={formData.nombre}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Apellido Paterno *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="apellido_paterno"
-                        value={formData.apellido_paterno}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Apellido Materno *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="apellido_materno"
-                        value={formData.apellido_materno}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">CI del Estudiante *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="ci_estudiante"
-                        value={formData.ci_estudiante || ''}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Fecha de Nacimiento *</label>
-                      <input
-                        type="date"
-                        className="form-control"
-                        name="fecha_nacimiento"
-                        value={formData.fecha_nacimiento}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Lugar de Nacimiento *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="lugar_nacimiento"
-                        value={formData.lugar_nacimiento}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Dirección *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="direccion"
-                        value={formData.direccion}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Género *</label>
-                      <select
-                        className="form-select"
-                        name="genero"
-                        value={formData.genero}
-                        onChange={handleChange}
-                        required
-                      >
-                        <option value="">Selecciona género</option>
-                        <option value="M">Masculino</option>
-                        <option value="F">Femenino</option>
-                      </select>
-                    </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Código Estudiante *</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="codigo_estudiante"
+                            value={formData.codigo_estudiante}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Nombres *</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="nombre"
+                            value={formData.nombre}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Apellido Paterno *</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="apellido_paterno"
+                            value={formData.apellido_paterno}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Apellido Materno *</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="apellido_materno"
+                            value={formData.apellido_materno}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">CI del Estudiante *</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="ci_estudiante"
+                            value={formData.ci_estudiante || ''}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Fecha de Nacimiento *</label>
+                          <input
+                            type="date"
+                            className="form-control"
+                            name="fecha_nacimiento"
+                            value={formData.fecha_nacimiento}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Lugar de Nacimiento *</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="lugar_nacimiento"
+                            value={formData.lugar_nacimiento}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Dirección *</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="direccion"
+                            value={formData.direccion}
+                            onChange={handleChange}
+                            required
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Género *</label>
+                          <select
+                            className="form-select"
+                            name="genero"
+                            value={formData.genero}
+                            onChange={handleChange}
+                            required
+                          >
+                            <option value="">Selecciona género</option>
+                            <option value="M">Masculino</option>
+                            <option value="F">Femenino</option>
+                          </select>
+                        </div>
                       </>
                     )}
 
@@ -2387,224 +2908,342 @@ function ListaInscriptos() {
                             <i className="fas fa-male me-2"></i> Datos del Padre
                           </h6>
                         </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Nombres</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="nombre_padre"
-                        value={formData.nombre_padre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Apellidos</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="apellido_padre"
-                        value={formData.apellido_padre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">C.I.</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="ci_padre"
-                        value={formData.ci_padre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Tipo de CI</label>
-                      <select
-                        className="form-select"
-                        name="tipo_ci_padre"
-                        value={formData.tipo_ci_padre}
-                        onChange={handleChange}
-                      >
-                        <option value="ci">Carnet de Identidad</option>
-                        <option value="extranjero">Carnet Extranjero</option>
-                        <option value="ci_extension">CI con Extensión (Bolivia)</option>
-                      </select>
-                    </div>
-                    {formData.tipo_ci_padre === 'ci_extension' && (
-                      <div className="col-md-4">
-                        <label className="form-label">Extensión (Departamento)</label>
-                        <select
-                          className="form-select"
-                          name="extension_ci_padre"
-                          value={formData.extension_ci_padre}
-                          onChange={handleChange}
-                        >
-                          <option value="">Seleccione</option>
-                          <option value="Chuquisaca">Chuquisaca</option>
-                          <option value="La Paz">La Paz</option>
-                          <option value="Cochabamba">Cochabamba</option>
-                          <option value="Oruro">Oruro</option>
-                          <option value="Potosí">Potosí</option>
-                          <option value="Tarija">Tarija</option>
-                          <option value="Santa Cruz">Santa Cruz</option>
-                          <option value="Beni">Beni</option>
-                          <option value="Pando">Pando</option>
-                        </select>
-                      </div>
-                    )}
-                    <div className="col-md-4">
-                      <label className="form-label">Profesión</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="profesion_padre"
-                        value={formData.profesion_padre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Lugar de Trabajo</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="lugar_trabajo_padre"
-                        value={formData.lugar_trabajo_padre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Teléfono Domicilio</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="telefono_domicilio_padre"
-                        value={formData.telefono_domicilio_padre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Teléfono Oficina</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="telefono_oficina_padre"
-                        value={formData.telefono_oficina_padre}
-                        onChange={handleChange}
-                      />
-                    </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Nombres</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="nombre_padre"
+                            value={formData.nombre_padre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Apellidos</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="apellido_padre"
+                            value={formData.apellido_padre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">C.I. Padre/Tutor</label>
+                          <div className="input-group">
+                            <input
+                              type="text"
+                              className="form-control"
+                              name="ci_padre"
+                              value={formData.ci_padre}
+                              onChange={handleChange}
+                              placeholder="Ingrese CI"
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-outline-primary"
+                              onClick={() => buscarDatosPadrePorCI(formData.ci_padre, 'padre')}
+                              title="Buscar datos del padre por CI (si ya tiene otro hijo registrado)"
+                              disabled={!formData.ci_padre || formData.ci_padre.length < 5}
+                            >
+                              <i className="fas fa-search"></i>
+                            </button>
+                          </div>
+                          <small className="text-muted">💡 Si ya tiene un hijo registrado, ingrese el CI y presione 🔍</small>
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Tipo de CI</label>
+                          <select
+                            className="form-select"
+                            name="tipo_ci_padre"
+                            value={formData.tipo_ci_padre}
+                            onChange={handleChange}
+                          >
+                            <option value="ci">Carnet de Identidad</option>
+                            <option value="extranjero">Carnet Extranjero</option>
+                            <option value="ci_extension">CI con Extensión (Bolivia)</option>
+                          </select>
+                        </div>
+                        {formData.tipo_ci_padre === 'ci_extension' && (
+                          <div className="col-md-4">
+                            <label className="form-label">Extensión (Departamento)</label>
+                            <select
+                              className="form-select"
+                              name="extension_ci_padre"
+                              value={formData.extension_ci_padre}
+                              onChange={handleChange}
+                            >
+                              <option value="">Seleccione</option>
+                              <option value="Chuquisaca">Chuquisaca</option>
+                              <option value="La Paz">La Paz</option>
+                              <option value="Cochabamba">Cochabamba</option>
+                              <option value="Oruro">Oruro</option>
+                              <option value="Potosí">Potosí</option>
+                              <option value="Tarija">Tarija</option>
+                              <option value="Santa Cruz">Santa Cruz</option>
+                              <option value="Beni">Beni</option>
+                              <option value="Pando">Pando</option>
+                            </select>
+                          </div>
+                        )}
+                        <div className="col-md-4">
+                          <label className="form-label">Profesión</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="profesion_padre"
+                            value={formData.profesion_padre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Lugar de Trabajo</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="lugar_trabajo_padre"
+                            value={formData.lugar_trabajo_padre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-6">
+                          <label className="form-label">Teléfono Domicilio</label>
+                          <div className="input-group">
+                            <input
+                              type="text"
+                              className="form-control"
+                              name="telefono_domicilio_padre"
+                              value={formData.telefono_domicilio_padre}
+                              onChange={handleChange}
+                            />
+                            <div className="input-group-text bg-light">
+                              <div className="form-check mb-0">
+                                <input
+                                  type="checkbox"
+                                  className="form-check-input"
+                                  id="whatsapp_domicilio_padre"
+                                  name="whatsapp_domicilio_padre"
+                                  checked={formData.whatsapp_domicilio_padre || false}
+                                  onChange={handleChange}
+                                  disabled={!formData.telefono_domicilio_padre}
+                                />
+                                <label className="form-check-label" htmlFor="whatsapp_domicilio_padre" style={{ fontSize: '0.85rem' }}>
+                                  <i className="fab fa-whatsapp text-success"></i> WhatsApp
+                                </label>
+                              </div>
+                            </div>
+                          </div>
+                          {formData.whatsapp_domicilio_padre && (
+                            <small className="text-success">
+                              <i className="fas fa-check-circle"></i> Configurado para notificaciones
+                            </small>
+                          )}
+                        </div>
+                        <div className="col-md-6">
+                          <label className="form-label">Teléfono Oficina</label>
+                          <div className="input-group">
+                            <input
+                              type="text"
+                              className="form-control"
+                              name="telefono_oficina_padre"
+                              value={formData.telefono_oficina_padre}
+                              onChange={handleChange}
+                            />
+                            <div className="input-group-text bg-light">
+                              <div className="form-check mb-0">
+                                <input
+                                  type="checkbox"
+                                  className="form-check-input"
+                                  id="whatsapp_oficina_padre"
+                                  name="whatsapp_oficina_padre"
+                                  checked={formData.whatsapp_oficina_padre || false}
+                                  onChange={handleChange}
+                                  disabled={!formData.telefono_oficina_padre}
+                                />
+                                <label className="form-check-label" htmlFor="whatsapp_oficina_padre" style={{ fontSize: '0.85rem' }}>
+                                  <i className="fab fa-whatsapp text-success"></i> WhatsApp
+                                </label>
+                              </div>
+                            </div>
+                          </div>
+                          {formData.whatsapp_oficina_padre && (
+                            <small className="text-success">
+                              <i className="fas fa-check-circle"></i> Configurado para notificaciones
+                            </small>
+                          )}
+                        </div>
 
 
-                    {/* Datos de la madre */}
-                    <div className="col-12 mt-4">
-                      <h6 className="bg-warning text-dark p-2 rounded shadow-sm d-flex align-items-center">
-                        <i className="fas fa-female me-2"></i> Datos de la Madre
-                      </h6>
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Nombres</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="nombre_madre"
-                        value={formData.nombre_madre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Apellidos</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="apellido_madre"
-                        value={formData.apellido_madre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">C.I.</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="ci_madre"
-                        value={formData.ci_madre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Tipo de CI</label>
-                      <select
-                        className="form-select"
-                        name="tipo_ci_madre"
-                        value={formData.tipo_ci_madre}
-                        onChange={handleChange}
-                      >
-                        <option value="ci">Carnet de Identidad</option>
-                        <option value="extranjero">Carnet Extranjero</option>
-                        <option value="ci_extension">CI con Extensión (Bolivia)</option>
-                      </select>
-                    </div>
-                    {formData.tipo_ci_madre === 'ci_extension' && (
-                      <div className="col-md-4">
-                        <label className="form-label">Extensión (Departamento)</label>
-                        <select
-                          className="form-select"
-                          name="extension_ci_madre"
-                          value={formData.extension_ci_madre}
-                          onChange={handleChange}
-                        >
-                          <option value="">Seleccione</option>
-                          <option value="Chuquisaca">Chuquisaca</option>
-                          <option value="La Paz">La Paz</option>
-                          <option value="Cochabamba">Cochabamba</option>
-                          <option value="Oruro">Oruro</option>
-                          <option value="Potosí">Potosí</option>
-                          <option value="Tarija">Tarija</option>
-                          <option value="Santa Cruz">Santa Cruz</option>
-                          <option value="Beni">Beni</option>
-                          <option value="Pando">Pando</option>
-                        </select>
-                      </div>
-                    )}
-                    <div className="col-md-4">
-                      <label className="form-label">Profesión</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="profesion_madre"
-                        value={formData.profesion_madre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Lugar de Trabajo</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="lugar_trabajo_madre"
-                        value={formData.lugar_trabajo_madre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Teléfono Domicilio</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="telefono_domicilio_madre"
-                        value={formData.telefono_domicilio_madre}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Teléfono Oficina</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="telefono_oficina_madre"
-                        value={formData.telefono_oficina_madre}
-                        onChange={handleChange}
-                      />
-                    </div>
+                        {/* Datos de la madre */}
+                        <div className="col-12 mt-4">
+                          <h6 className="bg-warning text-dark p-2 rounded shadow-sm d-flex align-items-center">
+                            <i className="fas fa-female me-2"></i> Datos de la Madre
+                          </h6>
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Nombres</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="nombre_madre"
+                            value={formData.nombre_madre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Apellidos</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="apellido_madre"
+                            value={formData.apellido_madre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">C.I. Madre/Tutora</label>
+                          <div className="input-group">
+                            <input
+                              type="text"
+                              className="form-control"
+                              name="ci_madre"
+                              value={formData.ci_madre}
+                              onChange={handleChange}
+                              placeholder="Ingrese CI"
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-outline-warning"
+                              onClick={() => buscarDatosPadrePorCI(formData.ci_madre, 'madre')}
+                              title="Buscar datos de la madre por CI (si ya tiene otro hijo registrado)"
+                              disabled={!formData.ci_madre || formData.ci_madre.length < 5}
+                            >
+                              <i className="fas fa-search"></i>
+                            </button>
+                          </div>
+                          <small className="text-muted">💡 Si ya tiene un hijo registrado, ingrese el CI y presione 🔍</small>
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Tipo de CI</label>
+                          <select
+                            className="form-select"
+                            name="tipo_ci_madre"
+                            value={formData.tipo_ci_madre}
+                            onChange={handleChange}
+                          >
+                            <option value="ci">Carnet de Identidad</option>
+                            <option value="extranjero">Carnet Extranjero</option>
+                            <option value="ci_extension">CI con Extensión (Bolivia)</option>
+                          </select>
+                        </div>
+                        {formData.tipo_ci_madre === 'ci_extension' && (
+                          <div className="col-md-4">
+                            <label className="form-label">Extensión (Departamento)</label>
+                            <select
+                              className="form-select"
+                              name="extension_ci_madre"
+                              value={formData.extension_ci_madre}
+                              onChange={handleChange}
+                            >
+                              <option value="">Seleccione</option>
+                              <option value="Chuquisaca">Chuquisaca</option>
+                              <option value="La Paz">La Paz</option>
+                              <option value="Cochabamba">Cochabamba</option>
+                              <option value="Oruro">Oruro</option>
+                              <option value="Potosí">Potosí</option>
+                              <option value="Tarija">Tarija</option>
+                              <option value="Santa Cruz">Santa Cruz</option>
+                              <option value="Beni">Beni</option>
+                              <option value="Pando">Pando</option>
+                            </select>
+                          </div>
+                        )}
+                        <div className="col-md-4">
+                          <label className="form-label">Profesión</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="profesion_madre"
+                            value={formData.profesion_madre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Lugar de Trabajo</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="lugar_trabajo_madre"
+                            value={formData.lugar_trabajo_madre}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-6">
+                          <label className="form-label">Teléfono Domicilio</label>
+                          <div className="input-group">
+                            <input
+                              type="text"
+                              className="form-control"
+                              name="telefono_domicilio_madre"
+                              value={formData.telefono_domicilio_madre}
+                              onChange={handleChange}
+                            />
+                            <div className="input-group-text bg-light">
+                              <div className="form-check mb-0">
+                                <input
+                                  type="checkbox"
+                                  className="form-check-input"
+                                  id="whatsapp_domicilio_madre"
+                                  name="whatsapp_domicilio_madre"
+                                  checked={formData.whatsapp_domicilio_madre || false}
+                                  onChange={handleChange}
+                                  disabled={!formData.telefono_domicilio_madre}
+                                />
+                                <label className="form-check-label" htmlFor="whatsapp_domicilio_madre" style={{ fontSize: '0.85rem' }}>
+                                  <i className="fab fa-whatsapp text-success"></i> WhatsApp
+                                </label>
+                              </div>
+                            </div>
+                          </div>
+                          {formData.whatsapp_domicilio_madre && (
+                            <small className="text-success">
+                              <i className="fas fa-check-circle"></i> Configurado para notificaciones
+                            </small>
+                          )}
+                        </div>
+                        <div className="col-md-6">
+                          <label className="form-label">Teléfono Oficina</label>
+                          <div className="input-group">
+                            <input
+                              type="text"
+                              className="form-control"
+                              name="telefono_oficina_madre"
+                              value={formData.telefono_oficina_madre}
+                              onChange={handleChange}
+                            />
+                            <div className="input-group-text bg-light">
+                              <div className="form-check mb-0">
+                                <input
+                                  type="checkbox"
+                                  className="form-check-input"
+                                  id="whatsapp_oficina_madre"
+                                  name="whatsapp_oficina_madre"
+                                  checked={formData.whatsapp_oficina_madre || false}
+                                  onChange={handleChange}
+                                  disabled={!formData.telefono_oficina_madre}
+                                />
+                                <label className="form-check-label" htmlFor="whatsapp_oficina_madre" style={{ fontSize: '0.85rem' }}>
+                                  <i className="fab fa-whatsapp text-success"></i> WhatsApp
+                                </label>
+                              </div>
+                            </div>
+                          </div>
+                          {formData.whatsapp_oficina_madre && (
+                            <small className="text-success">
+                              <i className="fas fa-check-circle"></i> Configurado para notificaciones
+                            </small>
+                          )}
+                        </div>
                       </>
                     )}
 
@@ -2617,87 +3256,87 @@ function ListaInscriptos() {
                             <i className="fas fa-users me-2"></i> Personas Autorizadas
                           </h6>
                         </div>
-                    <div className="col-md-3">
-                      <label className="form-label">Autorizado 1 - Nombre</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="nombre_autorizado1"
-                        value={formData.nombre_autorizado1}
-                        onChange={handleChange}
-                      />
-                    </div>
+                        <div className="col-md-3">
+                          <label className="form-label">Autorizado 1 - Nombre</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="nombre_autorizado1"
+                            value={formData.nombre_autorizado1}
+                            onChange={handleChange}
+                          />
+                        </div>
 
 
-                    <div className="col-md-3">
-                      <label className="form-label">Autorizado 1 - Teléfono</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="telefono_autorizado1"
-                        value={formData.telefono_autorizado1}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-3">
-                      <label className="form-label">Autorizado 2 - Nombre</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="nombre_autorizado2"
-                        value={formData.nombre_autorizado2}
-                        onChange={handleChange}
-                      />
-                    </div>
+                        <div className="col-md-3">
+                          <label className="form-label">Autorizado 1 - Teléfono</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="telefono_autorizado1"
+                            value={formData.telefono_autorizado1}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label">Autorizado 2 - Nombre</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="nombre_autorizado2"
+                            value={formData.nombre_autorizado2}
+                            onChange={handleChange}
+                          />
+                        </div>
 
 
-                    <div className="col-md-3">
-                      <label className="form-label">Autorizado 2 - Teléfono</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="telefono_autorizado2"
-                        value={formData.telefono_autorizado2}
-                        onChange={handleChange}
-                      />
-                    </div>
+                        <div className="col-md-3">
+                          <label className="form-label">Autorizado 2 - Teléfono</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="telefono_autorizado2"
+                            value={formData.telefono_autorizado2}
+                            onChange={handleChange}
+                          />
+                        </div>
 
-                    {/* Salud y otros */}
-                    <div className="col-12 mt-4">
-                      <h6 className="bg-danger text-white p-2 rounded shadow-sm d-flex align-items-center">
-                        <i className="fas fa-heartbeat me-2"></i> Salud y Otros
-                      </h6>
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Alergias</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="alergias"
-                        value={formData.alergias}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Vacunas</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="vacunas"
-                        value={formData.vacunas}
-                        onChange={handleChange}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Seguro Médico</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        name="seguro_medico"
-                        value={formData.seguro_medico}
-                        onChange={handleChange}
-                      />
-                    </div>
+                        {/* Salud y otros */}
+                        <div className="col-12 mt-4">
+                          <h6 className="bg-danger text-white p-2 rounded shadow-sm d-flex align-items-center">
+                            <i className="fas fa-heartbeat me-2"></i> Salud y Otros
+                          </h6>
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Alergias</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="alergias"
+                            value={formData.alergias}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Vacunas</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="vacunas"
+                            value={formData.vacunas}
+                            onChange={handleChange}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Seguro Médico</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            name="seguro_medico"
+                            value={formData.seguro_medico}
+                            onChange={handleChange}
+                          />
+                        </div>
                       </>
                     )}
 
@@ -2723,8 +3362,8 @@ function ListaInscriptos() {
                           Siguiente<i className="fas fa-arrow-right ms-2"></i>
                         </button>
                       ) : (
-                        <button 
-                          type="button" 
+                        <button
+                          type="button"
                           className="btn btn-success"
                           onClick={(e) => {
                             e.preventDefault();
@@ -2766,19 +3405,40 @@ function ListaInscriptos() {
 
       {/* Modal de confirmación de eliminación */}
       {showDeleteModal && (
-        <div className="modal fade show" style={{ display: 'block', background: 'rgba(0,0,0,0.3)' }} tabIndex="-1">
-          <div className="modal-dialog">
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title">Confirmar Eliminación</h5>
-                <button type="button" className="btn-close" onClick={cancelDelete}></button>
+        <div className="modal fade show" style={{ display: 'block', background: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content border-danger" style={{ borderWidth: '2px' }}>
+              <div className="modal-header bg-danger text-white">
+                <h5 className="modal-title">
+                  <i className="fas fa-exclamation-triangle me-2"></i>
+                  Confirmar Eliminación Completa
+                </h5>
+                <button type="button" className="btn-close btn-close-white" onClick={cancelDelete}></button>
               </div>
               <div className="modal-body">
-                <p>¿Estás seguro de que deseas eliminar este estudiante?</p>
+                <div className="alert alert-danger">
+                  <strong>⚠️ ADVERTENCIA: Esta acción NO se puede deshacer</strong>
+                </div>
+                <p>Se eliminarán <strong>TODOS</strong> los datos relacionados con este estudiante:</p>
+                <ul className="list-unstyled ms-3">
+                  <li><i className="fas fa-check text-danger me-2"></i>Datos del estudiante</li>
+                  <li><i className="fas fa-check text-danger me-2"></i>Todas las inscripciones</li>
+                  <li><i className="fas fa-check text-danger me-2"></i>Compromisos económicos</li>
+                  <li><i className="fas fa-check text-danger me-2"></i>Pagos mensuales</li>
+                  <li><i className="fas fa-check text-danger me-2"></i>Pagos realizados</li>
+                  <li><i className="fas fa-check text-danger me-2"></i>Servicios adquiridos</li>
+                  <li><i className="fas fa-check text-danger me-2"></i>Ingresos relacionados</li>
+                  <li><i className="fas fa-check text-danger me-2"></i>Contactos de aviso</li>
+                </ul>
+                <p className="mt-3"><strong>¿Estás seguro de continuar?</strong></p>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={cancelDelete}>Cancelar</button>
-                <button type="button" className="btn btn-danger" onClick={confirmDelete}>Eliminar</button>
+                <button type="button" className="btn btn-secondary" onClick={cancelDelete}>
+                  <i className="fas fa-times me-2"></i>Cancelar
+                </button>
+                <button type="button" className="btn btn-danger" onClick={confirmDelete}>
+                  <i className="fas fa-trash me-2"></i>Eliminar Todo
+                </button>
               </div>
             </div>
           </div>
@@ -2821,36 +3481,31 @@ function ListaInscriptos() {
                 <div className="modal-body">
                   {/* Alerta de estado offline y requests pendientes */}
                   {(!isOnline || pendingCount > 0) && (
-                    <div className="alert alert-warning mb-3">
+                    <div className="alert alert-danger mb-3" style={{ 
+                      border: '2px solid #dc3545',
+                      backgroundColor: '#f8d7da',
+                      animation: 'shake 0.5s'
+                    }}>
                       <div className="d-flex align-items-center justify-content-between">
-                        <div>
-                          <strong>
+                        <div className="flex-grow-1">
+                          <strong style={{ fontSize: '1.1rem' }}>
                             <i className="fas fa-exclamation-triangle me-2"></i>
-                            {!isOnline ? 'Backend Offline' : 'Datos Pendientes de Registro'}
+                            {!isOnline ? '⚠️ Se perdió la conexión con el servidor' : '⚠️ Backend Offline - Datos Pendientes'}
                           </strong>
-                          <div className="small mt-1">
-                            Modo offline activado - Los datos se guardarán localmente
+                          <div className="small mt-2">
+                            <strong>Modo offline activado</strong> - Los datos se guardarán localmente y se sincronizarán automáticamente cuando vuelva la conexión.
                           </div>
                           {pendingCount > 0 && (
-                            <div className="small mt-1">
-                              <strong>{pendingCount} operación(es) pendiente(s)</strong> - Se sincronizarán automáticamente cuando vuelva la conexión
+                            <div className="small mt-2">
+                              <strong className="badge bg-danger">{pendingCount} operación(es) pendiente(s)</strong> - 
+                              <span className="ms-1">Ver tabla de datos pendientes abajo</span>
                             </div>
                           )}
                         </div>
-                        {pendingCount > 0 && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-primary"
-                            onClick={() => setShowPendingRequestsModal(true)}
-                          >
-                            <i className="fas fa-list me-1"></i>
-                            Ver Detalles
-                          </button>
-                        )}
                       </div>
                     </div>
                   )}
-                  
+
                   {/* Búsqueda de estudiante */}
                   <div className="mb-4">
                     <label className="form-label fw-bold">
@@ -2953,7 +3608,7 @@ function ListaInscriptos() {
                         <strong>Estudiante seleccionado:</strong> {estudianteSeleccionado.nombre} {estudianteSeleccionado.apellido_paterno || ''} {estudianteSeleccionado.apellido_materno || ''}
                       </div>
                     )}
-                    
+
                     {/* Sugerencias del Agente Inteligente */}
                     {sugerenciasAgente.length > 0 && (
                       <div className="alert alert-success mt-3" style={{ backgroundColor: '#d4edda', borderColor: '#c3e6cb' }}>
@@ -2982,7 +3637,7 @@ function ListaInscriptos() {
                         <i className="fas fa-graduation-cap me-2"></i>
                         Datos de la Nueva Inscripción
                       </h6>
-                      
+
                       <div className="row">
                         {/* Nivel - Primero */}
                         <div className="col-md-6 mb-3">
@@ -3011,7 +3666,7 @@ function ListaInscriptos() {
                             onChange={handleChangePreinscripcion}
                             required
                             disabled={!!formPreinscripcion.nivel_id}
-                            style={{ 
+                            style={{
                               backgroundColor: formPreinscripcion.nivel_id ? '#e9ecef' : '',
                               cursor: formPreinscripcion.nivel_id ? 'not-allowed' : 'pointer'
                             }}
@@ -3114,7 +3769,7 @@ function ListaInscriptos() {
                               <i className="fas fa-calendar-alt me-2"></i>
                               Meses en los que se aplicará la beca
                             </label>
-                            
+
                             {/* Botones de selección rápida */}
                             <div className="mb-3">
                               <button
@@ -3136,7 +3791,7 @@ function ListaInscriptos() {
                                 Limpiar selección
                               </button>
                             </div>
-                            
+
                             <div className="row">
                               {getMesesDisponibles().map((mes) => (
                                 <div key={mes} className="col-md-3 col-sm-4 col-6 mb-2">
@@ -3158,7 +3813,7 @@ function ListaInscriptos() {
                             {formPreinscripcion.meses_beca.length > 0 && (
                               <div className="alert alert-info mt-2">
                                 <i className="fas fa-info-circle me-2"></i>
-                                <strong>Meses seleccionados ({formPreinscripcion.meses_beca.length} de {getMesesDisponibles().length}):</strong> {formPreinscripcion.meses_beca.map(mes => 
+                                <strong>Meses seleccionados ({formPreinscripcion.meses_beca.length} de {getMesesDisponibles().length}):</strong> {formPreinscripcion.meses_beca.map(mes =>
                                   mes.charAt(0).toUpperCase() + mes.slice(1)
                                 ).join(', ')}
                               </div>
@@ -3198,7 +3853,7 @@ function ListaInscriptos() {
 
                                 </tbody>
                               </table>
-                              
+
                               {/* Nueva sección: Información con Descuento */}
                               {formPreinscripcion.id_beca && becas.find(b => b.id == formPreinscripcion.id_beca)?.descuento > 0 && (
                                 <div className="mt-3">
@@ -3259,7 +3914,7 @@ function ListaInscriptos() {
                               </table>
                             </div>
                           </div>
-                          
+
                           {/* Detalle de meses */}
                           {formPreinscripcion.meses_beca.length > 0 && (
                             <div className="mt-3">
@@ -3269,7 +3924,7 @@ function ListaInscriptos() {
                                   <div className="alert alert-success">
                                     <strong>Meses con descuento ({calculoPrevio.mesesConDescuento.length}):</strong>
                                     <br />
-                                    {calculoPrevio.mesesConDescuento.map(mes => 
+                                    {calculoPrevio.mesesConDescuento.map(mes =>
                                       mes.charAt(0).toUpperCase() + mes.slice(1)
                                     ).join(', ')}
                                     <br />
@@ -3282,7 +3937,7 @@ function ListaInscriptos() {
                                   <div className="alert alert-secondary">
                                     <strong>Meses sin descuento ({calculoPrevio.mesesSinDescuento.length}):</strong>
                                     <br />
-                                    {calculoPrevio.mesesSinDescuento.map(mes => 
+                                    {calculoPrevio.mesesSinDescuento.map(mes =>
                                       mes.charAt(0).toUpperCase() + mes.slice(1)
                                     ).join(', ')}
                                     <br />
@@ -3303,8 +3958,8 @@ function ListaInscriptos() {
                   <button type="button" className="btn btn-secondary" onClick={cerrarModalPreinscripcion}>
                     Cancelar
                   </button>
-                  <button 
-                    type="submit" 
+                  <button
+                    type="submit"
                     className="btn btn-success"
                     disabled={!estudianteSeleccionado}
                   >
@@ -3323,11 +3978,6 @@ function ListaInscriptos() {
         <div className="modal-backdrop fade show"></div>
       )}
 
-      {/* Modal de requests pendientes */}
-      <PendingRequestsModal 
-        isOpen={showPendingRequestsModal} 
-        onClose={() => setShowPendingRequestsModal(false)} 
-      />
 
       {/* Componente de notificaciones */}
       <NotificationModal
@@ -3344,13 +3994,13 @@ function ListaInscriptos() {
       {menuHamburguesaVisible && (
         <div className="modal fade show d-block" style={{ background: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
           <div className="modal-dialog modal-fullscreen-sm-down">
-            <div className="modal-content" style={{ 
-              border: 'none', 
+            <div className="modal-content" style={{
+              border: 'none',
               borderRadius: '0',
               height: '100vh',
               maxHeight: '100vh'
             }}>
-              <div className="modal-header" style={{ 
+              <div className="modal-header" style={{
                 borderBottom: '1px solid #dee2e6',
                 backgroundColor: '#f8f9fa'
               }}>
@@ -3363,22 +4013,22 @@ function ListaInscriptos() {
                     <small className="text-muted">{userInfo?.rol || 'Rol'}</small>
                   </div>
                 </div>
-                <button 
-                  type="button" 
-                  className="btn-close" 
+                <button
+                  type="button"
+                  className="btn-close"
                   onClick={cerrarMenuHamburguesa}
                 ></button>
               </div>
-              
+
               <div className="modal-body p-0">
                 <div className="list-group list-group-flush">
-                  <Link 
-                    to="/" 
+                  <Link
+                    to="/"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3387,13 +4037,13 @@ function ListaInscriptos() {
                     <span>Dashboard</span>
                   </Link>
 
-                  <Link 
-                    to="/usuarios" 
+                  <Link
+                    to="/usuarios"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3402,13 +4052,13 @@ function ListaInscriptos() {
                     <span>Usuarios</span>
                   </Link>
 
-                  <Link 
-                    to="/estudiantes" 
+                  <Link
+                    to="/estudiantes"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3417,13 +4067,13 @@ function ListaInscriptos() {
                     <span>Estudiantes</span>
                   </Link>
 
-                  <Link 
-                    to="/becas" 
+                  <Link
+                    to="/becas"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3432,13 +4082,13 @@ function ListaInscriptos() {
                     <span>Becas</span>
                   </Link>
 
-                  <Link 
-                    to="/compromiso" 
+                  <Link
+                    to="/compromiso"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3447,13 +4097,13 @@ function ListaInscriptos() {
                     <span>Compromiso Económico</span>
                   </Link>
 
-                  <Link 
-                    to="/academia" 
+                  <Link
+                    to="/academia"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3462,13 +4112,13 @@ function ListaInscriptos() {
                     <span>Academia</span>
                   </Link>
 
-                  <Link 
-                    to="/almacenes" 
+                  <Link
+                    to="/almacenes"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3477,13 +4127,13 @@ function ListaInscriptos() {
                     <span>Almacenes</span>
                   </Link>
 
-                  <Link 
-                    to="/productos" 
+                  <Link
+                    to="/productos"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3492,13 +4142,13 @@ function ListaInscriptos() {
                     <span>Productos</span>
                   </Link>
 
-                  <Link 
-                    to="/ingresos-academicos" 
+                  <Link
+                    to="/ingresos-academicos"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3507,13 +4157,13 @@ function ListaInscriptos() {
                     <span>Ingresos Académicos</span>
                   </Link>
 
-                  <Link 
-                    to="/reportes-inscripcion" 
+                  <Link
+                    to="/reportes-inscripcion"
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={cerrarMenuHamburguesa}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem'
                     }}
@@ -3522,12 +4172,12 @@ function ListaInscriptos() {
                     <span>Reportes Inscripción</span>
                   </Link>
 
-                  <button 
+                  <button
                     className="list-group-item list-group-item-action d-flex align-items-center"
                     onClick={handleLogout}
-                    style={{ 
-                      padding: '15px 20px', 
-                      border: 'none', 
+                    style={{
+                      padding: '15px 20px',
+                      border: 'none',
                       borderBottom: '1px solid #dee2e6',
                       fontSize: '1rem',
                       background: 'none',

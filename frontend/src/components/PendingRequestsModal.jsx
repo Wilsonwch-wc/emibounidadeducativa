@@ -47,23 +47,31 @@ const PendingRequestsModal = ({ isOpen, onClose }) => {
   };
 
   const formatBody = (body) => {
-    if (!body) return 'Sin datos';
+    if (!body) return null;
     try {
       const parsed = typeof body === 'string' ? JSON.parse(body) : body;
-      // Mostrar información relevante según el tipo
-      if (parsed.nombre || parsed.apellido_paterno) {
-        return `Estudiante: ${parsed.nombre || ''} ${parsed.apellido_paterno || ''} ${parsed.apellido_materno || ''}`.trim();
-      }
-      if (parsed.estudiante_id) {
-        return `Estudiante ID: ${parsed.estudiante_id}`;
-      }
-      if (parsed.monto || parsed.mes) {
-        return `Monto: ${parsed.monto || 'N/A'}, Mes: ${parsed.mes || 'N/A'}`;
-      }
-      return JSON.stringify(parsed).substring(0, 100) + '...';
+      return parsed;
     } catch (e) {
-      return body.substring(0, 100) + '...';
+      return null;
     }
+  };
+
+  const getStudentInfo = (body) => {
+    const parsed = formatBody(body);
+    if (!parsed) return null;
+    
+    if (parsed.nombre || parsed.apellido_paterno) {
+      return {
+        nombre: parsed.nombre || '',
+        apellidoPaterno: parsed.apellido_paterno || '',
+        apellidoMaterno: parsed.apellido_materno || '',
+        ci: parsed.ci_estudiante || parsed.ci || 'N/A',
+        codigo: parsed.codigo_estudiante || 'N/A',
+        fechaNacimiento: parsed.fecha_nacimiento || 'N/A',
+        genero: parsed.genero || 'N/A'
+      };
+    }
+    return null;
   };
 
   const formatDate = (timestamp) => {
@@ -119,45 +127,81 @@ const PendingRequestsModal = ({ isOpen, onClose }) => {
             ) : (
               <>
                 <div className="mb-3">
-                  <strong>Total de operaciones pendientes: {pendingRequests.length}</strong>
+                  <strong>Total de operaciones pendientes: <span className="badge bg-danger">{pendingRequests.length}</span></strong>
                 </div>
-                <div className="list-group">
-                  {pendingRequests.map((request) => {
-                    const requestInfo = getRequestType(request.url, request.method);
-                    return (
-                      <div
-                        key={request.id}
-                        className={`list-group-item list-group-item-action border-${requestInfo.color} mb-2`}
-                      >
-                        <div className="d-flex w-100 justify-content-between align-items-start">
-                          <div className="flex-grow-1">
-                            <h6 className="mb-1">
-                              <span className={`badge bg-${requestInfo.color} me-2`}>
+                
+                {/* Tabla mejorada para mostrar datos */}
+                <div className="table-responsive">
+                  <table className="table table-bordered table-hover">
+                    <thead className="table-dark">
+                      <tr>
+                        <th>Tipo</th>
+                        <th>Método</th>
+                        <th>Datos del Estudiante</th>
+                        <th>Fecha/Hora</th>
+                        <th>Intentos</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pendingRequests.map((request) => {
+                        const requestInfo = getRequestType(request.url, request.method);
+                        const studentInfo = getStudentInfo(request.body);
+                        return (
+                          <tr key={request.id} className={`table-${requestInfo.color === 'primary' ? 'primary' : requestInfo.color === 'info' ? 'info' : 'warning'}`}>
+                            <td>
+                              <span className={`badge bg-${requestInfo.color}`}>
                                 {requestInfo.icon} {requestInfo.type}
                               </span>
+                            </td>
+                            <td>
                               <span className="badge bg-secondary">{request.method || 'POST'}</span>
-                            </h6>
-                            <p className="mb-1 small">
-                              <strong>URL:</strong> {request.url}
-                            </p>
-                            <p className="mb-1 small">
-                              <strong>Datos:</strong> {formatBody(request.body)}
-                            </p>
-                            <p className="mb-0 small text-muted">
-                              <i className="fas fa-clock me-1"></i>
-                              Guardado: {formatDate(request.timestamp)}
-                            </p>
-                            {request.retries > 0 && (
-                              <p className="mb-0 small text-warning">
-                                <i className="fas fa-redo me-1"></i>
-                                Intentos: {request.retries}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                            </td>
+                            <td>
+                              {studentInfo ? (
+                                <div>
+                                  <strong>Nombre:</strong> {studentInfo.nombre} {studentInfo.apellidoPaterno} {studentInfo.apellidoMaterno}
+                                  <br />
+                                  <small className="text-muted">
+                                    <strong>CI:</strong> {studentInfo.ci} | 
+                                    <strong> Código:</strong> {studentInfo.codigo}
+                                    {studentInfo.fechaNacimiento !== 'N/A' && (
+                                      <> | <strong>Nacimiento:</strong> {new Date(studentInfo.fechaNacimiento).toLocaleDateString('es-ES')}</>
+                                    )}
+                                  </small>
+                                </div>
+                              ) : (
+                                <div>
+                                  <small className="text-muted">
+                                    <strong>URL:</strong> {request.url}
+                                    <br />
+                                    {request.body && (
+                                      <span>{typeof request.body === 'string' ? request.body.substring(0, 80) + '...' : JSON.stringify(request.body).substring(0, 80) + '...'}</span>
+                                    )}
+                                  </small>
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <small>
+                                <i className="fas fa-clock me-1"></i>
+                                {formatDate(request.timestamp)}
+                              </small>
+                            </td>
+                            <td>
+                              {request.retries > 0 ? (
+                                <span className="badge bg-warning text-dark">
+                                  <i className="fas fa-redo me-1"></i>
+                                  {request.retries}
+                                </span>
+                              ) : (
+                                <span className="badge bg-success">Pendiente</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </>
             )}

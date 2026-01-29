@@ -976,7 +976,7 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
       }
 
       // Listado de tablas a limpiar según base actual
-      // IMPORTANTE: NO incluir 'roles', 'usuarios', 'estados_estudiante' para preservarlos
+      // IMPORTANTE: NO incluir 'roles', 'usuarios', 'estados_estudiante', 'bloque', 'nivel', 'curso', 'becas' para preservarlos
       // Orden: primero tablas dependientes (con foreign keys), luego independientes
       const tablesToTruncate = [
         // Tablas del agente inteligente (primero porque tienen foreign keys)
@@ -992,10 +992,7 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
         'compromiso_economico',
         'estudiantes',
         // Tablas independientes (catálogos)
-        'curso',
-        'nivel',
-        'bloque',
-        'becas',
+        // NOTA: 'bloque', 'nivel', 'curso', 'becas' NO se eliminan - se preservan
         'servicios', // Servicios disponibles (catálogo)
       ];
 
@@ -1034,9 +1031,9 @@ function configurarRutasUsuarios(app, pool, authMiddleware) {
 
       res.json({ 
         ok: true, 
-        message: 'Datos eliminados (excepto usuarios, roles y estados_estudiante). Todas las tablas fueron limpiadas incluyendo datos del agente inteligente. Los auto-increment fueron reseteados a 0.', 
+        message: 'Datos eliminados (excepto usuarios, roles, estados_estudiante, bloque, nivel, curso y becas). Todas las tablas fueron limpiadas incluyendo datos del agente inteligente. Los auto-increment fueron reseteados a 0.', 
         tablas_limpiadas: tablesToTruncate, 
-        preservado: ['usuarios', 'roles', 'estados_estudiante'],
+        preservado: ['usuarios', 'roles', 'estados_estudiante', 'bloque', 'nivel', 'curso', 'becas'],
         agente_inteligente_limpiado: ['sesiones_conversacion', 'mensajes_conversacion']
       });
     } catch (error) {

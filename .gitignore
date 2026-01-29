@@ -49,5 +49,32 @@ desktop.ini
 .classpath
 .settings/
 
+# Archivos multimedia y documentos
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.bmp
+*.svg
+*.ico
+*.docx
+*.doc
+*.xlsx
+*.xls
+*.pptx
+*.ppt
+*.zip
+*.rar
+*.7z
+*.tar
+*.gz
+
 # Archivos específicos del proyecto
 logs_consultas.json
+backend/microservices/academia/comprobantes_firmados/
+backend/pdfs/
+gemini.txt
+clave.txt
+backend/.wwebjs_auth/
+backend/middleware/capturas/

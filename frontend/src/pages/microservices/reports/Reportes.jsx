@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getApiUrl } from '../../../config/apiConfig';
 import AuthService from '../../../services/authService';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import logo from '../../../assets/img/logo.jpg';
 
 const Reportes = () => {
   const [estudiantes, setEstudiantes] = useState([]);
@@ -91,7 +94,8 @@ const Reportes = () => {
           montoPagado: montoPagado,
           montoEsperado: montoEsperado,
           conBeca: pagoMes.tiene_beca === 1,
-          descuentoBeca: pagoMes.descuento_beca || 0
+          descuentoBeca: pagoMes.descuento_beca || 0,
+          fechaVencimiento: pagoMes.fecha_vencimiento || null
         };
       } else {
         // Si no hay información del mes en un compromiso concluido
@@ -101,7 +105,8 @@ const Reportes = () => {
           montoPendiente: 0,
           montoPagado: 0,
           montoEsperado: 0,
-          conBeca: false
+          conBeca: false,
+          fechaVencimiento: null
         };
       }
     }
@@ -116,7 +121,8 @@ const Reportes = () => {
           montoPendiente: 0,
           montoPagado: 0,
           montoEsperado: 0,
-          conBeca: false
+          conBeca: false,
+          fechaVencimiento: null
         };
       }
 
@@ -132,7 +138,8 @@ const Reportes = () => {
         montoPendiente: cuotaMensual,
         montoPagado: 0,
         montoEsperado: cuotaMensual,
-        conBeca: false
+        conBeca: false,
+        fechaVencimiento: null
       };
     }
 
@@ -150,7 +157,8 @@ const Reportes = () => {
           montoPagado: 0,
           montoEsperado: 0,
           conBeca: false,
-          descuentoBeca: 0
+          descuentoBeca: 0,
+          fechaVencimiento: pagoMes.fecha_vencimiento || null
         };
       case 'pagado':
         return { 
@@ -160,7 +168,8 @@ const Reportes = () => {
           montoPagado: montoPagado,
           montoEsperado: montoEsperado,
           conBeca: pagoMes.tiene_beca === 1,
-          descuentoBeca: pagoMes.descuento_beca || 0
+          descuentoBeca: pagoMes.descuento_beca || 0,
+          fechaVencimiento: pagoMes.fecha_vencimiento || null
         };
         
       case 'parcial':
@@ -171,7 +180,8 @@ const Reportes = () => {
           montoPagado: montoPagado,
           montoEsperado: montoEsperado,
           conBeca: pagoMes.tiene_beca === 1,
-          descuentoBeca: pagoMes.descuento_beca || 0
+          descuentoBeca: pagoMes.descuento_beca || 0,
+          fechaVencimiento: pagoMes.fecha_vencimiento || null
         };
         
       case 'beca_completa':
@@ -182,7 +192,8 @@ const Reportes = () => {
           montoPagado: montoPagado,
           montoEsperado: montoEsperado,
           conBeca: true,
-          descuentoBeca: 100
+          descuentoBeca: 100,
+          fechaVencimiento: pagoMes.fecha_vencimiento || null
         };
         
       case 'pendiente':
@@ -196,7 +207,8 @@ const Reportes = () => {
             montoPagado: 0,
             montoEsperado: montoEsperado,
             conBeca: true,
-            descuentoBeca: pagoMes.descuento_beca || 0
+            descuentoBeca: pagoMes.descuento_beca || 0,
+            fechaVencimiento: pagoMes.fecha_vencimiento || null
           };
         } else {
           return { 
@@ -206,7 +218,8 @@ const Reportes = () => {
             montoPagado: 0,
             montoEsperado: montoEsperado,
             conBeca: false,
-            descuentoBeca: 0
+            descuentoBeca: 0,
+            fechaVencimiento: pagoMes.fecha_vencimiento || null
           };
         }
     }
@@ -224,6 +237,177 @@ const Reportes = () => {
     meses.indexOf(mesInicio),
     meses.indexOf(mesFin) + 1
   );
+
+  // Función para generar PDF del reporte
+  const generarPDF = () => {
+    try {
+      const doc = new jsPDF('landscape', 'mm', 'a4');
+      
+      // Calcular ancho disponible (A4 landscape: 297mm, márgenes: 5mm cada lado = 287mm)
+      const anchoDisponible = 287;
+      const numColumnasFijas = 4; // Nombre, CI, Nivel, Estado
+      const numColumnasMeses = mesesAMostrar.length;
+      const numColumnasTotales = 2; // Total Pagado, Saldo Pendiente
+      const totalColumnas = numColumnasFijas + numColumnasMeses + numColumnasTotales;
+      
+      // Anchos fijos para columnas básicas
+      const anchoNombre = 35;
+      const anchoCI = 20;
+      const anchoNivel = 20;
+      const anchoEstado = 18;
+      const anchoTotal = 22;
+      const anchoFijoTotal = anchoNombre + anchoCI + anchoNivel + anchoEstado + (anchoTotal * 2);
+      
+      // Calcular ancho para cada mes (distribuir el espacio restante)
+      const anchoRestante = anchoDisponible - anchoFijoTotal;
+      const anchoPorMes = Math.max(18, Math.floor(anchoRestante / numColumnasMeses));
+      
+      // Cargar logo
+      const img = new window.Image();
+      img.src = logo;
+      
+      const generarTabla = () => {
+        // Preparar datos para la tabla con formato más compacto
+        const tableData = [];
+        
+        estudiantesFiltrados.forEach((estudiante) => {
+          const row = [
+            estudiante.nombre,
+            estudiante.ci_estudiante || '',
+            estudiante.nivel_nombre || '',
+            estudiante.estado_compromiso || ''
+          ];
+          
+          // Agregar datos de cada mes con formato compacto
+          mesesAMostrar.forEach(mes => {
+            const estadoPago = obtenerEstadoPago(estudiante, mes);
+            let infoMes = '';
+            
+            // Formato compacto: Vence: DD/MM | Esperado: Bs X | Pagado: Bs Y | Pendiente: Bs Z | Estado
+            if (estadoPago.fechaVencimiento) {
+              const fechaVenc = new Date(estadoPago.fechaVencimiento).toLocaleDateString('es-BO', { 
+                day: '2-digit', 
+                month: '2-digit' 
+              });
+              infoMes = `V: ${fechaVenc} | `;
+            }
+            
+            infoMes += `E: Bs ${estadoPago.montoEsperado.toFixed(2)}`;
+            if (estadoPago.montoPagado > 0) {
+              infoMes += ` | P: Bs ${estadoPago.montoPagado.toFixed(2)}`;
+            }
+            if (estadoPago.montoPendiente > 0) {
+              infoMes += ` | Pend: Bs ${estadoPago.montoPendiente.toFixed(2)}`;
+            }
+            infoMes += ` | ${estadoPago.estado}`;
+            
+            row.push(infoMes);
+          });
+          
+          // Agregar totales
+          row.push(`Bs ${parseFloat(estudiante.total_pagado).toFixed(2)}`);
+          const saldoMostrar = estudiante.estado_compromiso === 'concluido' ? 0 : parseFloat(estudiante.saldo_pendiente);
+          row.push(`Bs ${saldoMostrar.toFixed(2)}`);
+          
+          tableData.push(row);
+        });
+        
+        // Encabezados de la tabla (abreviados para ahorrar espacio)
+        const headers = [
+          'Nombre',
+          'CI',
+          'Nivel',
+          'Estado',
+          ...mesesAMostrar.map(m => m.substring(0, 3).toUpperCase()), // Solo primeras 3 letras
+          'Total Pag.',
+          'Saldo Pend.'
+        ];
+        
+        // Configurar estilos de columnas
+        const columnStyles = {
+          0: { cellWidth: anchoNombre, fontSize: 6 },
+          1: { cellWidth: anchoCI, fontSize: 6 },
+          2: { cellWidth: anchoNivel, fontSize: 6 },
+          3: { cellWidth: anchoEstado, fontSize: 6 }
+        };
+        
+        // Agregar estilos para meses
+        mesesAMostrar.forEach((_, index) => {
+          columnStyles[4 + index] = { 
+            cellWidth: anchoPorMes, 
+            fontSize: 5,
+            cellPadding: 1
+          };
+        });
+        
+        // Agregar estilos para totales
+        columnStyles[4 + numColumnasMeses] = { cellWidth: anchoTotal, fontSize: 6 };
+        columnStyles[5 + numColumnasMeses] = { cellWidth: anchoTotal, fontSize: 6 };
+        
+        // Generar tabla
+        autoTable(doc, {
+          startY: 30,
+          head: [headers],
+          body: tableData,
+          styles: { 
+            fontSize: 5,
+            cellPadding: 1,
+            overflow: 'linebreak',
+            halign: 'left',
+            valign: 'middle'
+          },
+          headStyles: { 
+            fillColor: [66, 139, 202], 
+            textColor: 255, 
+            fontStyle: 'bold',
+            fontSize: 6,
+            cellPadding: 2
+          },
+          columnStyles: columnStyles,
+          margin: { top: 30, left: 5, right: 5 },
+          tableWidth: 'wrap',
+          showHead: 'everyPage',
+          pageBreak: 'auto',
+          rowPageBreak: 'avoid'
+        });
+      };
+      
+      img.onload = function() {
+        // Logo y título
+        doc.addImage(img, 'JPEG', 5, 5, 25, 10);
+        doc.setFontSize(14);
+        doc.text('Reporte de Pagos de Estudiantes', 35, 12);
+        
+        // Información del reporte (más compacta)
+        doc.setFontSize(8);
+        doc.text(`Año: ${filtroAnio === 'todos' ? 'Todos' : filtroAnio} | Estado: ${filtroEstadoCompromiso === 'todos' ? 'Todos' : filtroEstadoCompromiso}`, 35, 18);
+        doc.text(`Meses: ${mesInicio} - ${mesFin} | Fecha: ${new Date().toLocaleDateString('es-BO')} | Total: ${estudiantesFiltrados.length} estudiantes`, 35, 23);
+        
+        generarTabla();
+        
+        // Guardar PDF
+        const nombreArchivo = `Reporte_Pagos_${filtroAnio}_${new Date().getTime()}.pdf`;
+        doc.save(nombreArchivo);
+      };
+      
+      img.onerror = function() {
+        // Si no se puede cargar el logo, generar PDF sin logo
+        doc.setFontSize(14);
+        doc.text('Reporte de Pagos de Estudiantes', 5, 12);
+        doc.setFontSize(8);
+        doc.text(`Año: ${filtroAnio === 'todos' ? 'Todos' : filtroAnio} | Estado: ${filtroEstadoCompromiso === 'todos' ? 'Todos' : filtroEstadoCompromiso}`, 5, 18);
+        doc.text(`Meses: ${mesInicio} - ${mesFin} | Fecha: ${new Date().toLocaleDateString('es-BO')} | Total: ${estudiantesFiltrados.length} estudiantes`, 5, 23);
+        
+        generarTabla();
+        
+        const nombreArchivo = `Reporte_Pagos_${filtroAnio}_${new Date().getTime()}.pdf`;
+        doc.save(nombreArchivo);
+      };
+    } catch (error) {
+      console.error('Error al generar PDF:', error);
+      alert('Error al generar el PDF. Por favor, intente nuevamente.');
+    }
+  };
 
   if (loading) {
     return (
@@ -290,7 +474,7 @@ const Reportes = () => {
                     </button>
                     <ul className="dropdown-menu">
                       <li><a className="dropdown-item" href="#"><i className="fas fa-file-excel me-2"></i>Excel</a></li>
-                      <li><a className="dropdown-item" href="#"><i className="fas fa-file-pdf me-2"></i>PDF</a></li>
+                      <li><a className="dropdown-item" href="#" onClick={(e) => { e.preventDefault(); generarPDF(); }}><i className="fas fa-file-pdf me-2"></i>PDF</a></li>
                     </ul>
                   </div>
                 </div>
@@ -381,7 +565,7 @@ const Reportes = () => {
                       <i className="fas fa-file-excel me-1"></i>
                       Excel
                     </button>
-                    <button className="btn btn-danger btn-sm">
+                    <button className="btn btn-danger btn-sm" onClick={generarPDF}>
                       <i className="fas fa-file-pdf me-1"></i>
                       PDF
                     </button>
@@ -577,6 +761,23 @@ const Reportes = () => {
                                             <i className="fas fa-check-double me-1"></i>
                                             Completo
                                           </small>
+                                        </div>
+                                      )}
+                                      
+                                      {/* Fecha de vencimiento */}
+                                      {estadoPago.fechaVencimiento && (
+                                        <div className="mt-1">
+                                          <small className="text-muted d-block" style={{fontSize: '0.65rem'}}>
+                                            <i className="fas fa-calendar-alt me-1"></i>
+                                            Vence:
+                                          </small>
+                                          <span className="fw-bold" style={{fontSize: '0.7rem'}}>
+                                            {new Date(estadoPago.fechaVencimiento).toLocaleDateString('es-BO', { 
+                                              day: '2-digit', 
+                                              month: '2-digit', 
+                                              year: 'numeric' 
+                                            })}
+                                          </span>
                                         </div>
                                       )}
                                     </div>

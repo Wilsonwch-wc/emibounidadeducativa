@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const pool = require('./microservices/academia/config');
 const comprobantesRoutes = require('./microservices/pagos/comprobantesRoutes');
+const ocrComprobantesRoutes = require('./microservices/pagos/ocrComprobantesRoutes');
 const { configurarRutasCompromisoEconomico } = require('./microservices/pagos/compromisoEconomico');
 const { configurarRutasIngresosAcademicos } = require('./microservices/pagos/ingresosAcademicos');
 const { configurarRutasReportes } = require('./microservices/pagos/reportes');
@@ -17,6 +18,8 @@ const { authMiddleware } = require('./middleware/auth');
 
 // Rutas de comprobantes
 app.use('/api/comprobantes', comprobantesRoutes);
+// Rutas de comprobantes OCR para cajero
+app.use('/api/ocr-comprobantes', ocrComprobantesRoutes);
 
 // Configurar rutas de autenticación (solo login)
 configurarRutasUsuariosCajas(app, pool);

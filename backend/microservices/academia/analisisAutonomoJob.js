@@ -18,18 +18,14 @@ class AnalisisAutonomoJob {
       return;
     }
 
-    console.log(`🚀 Iniciando job de análisis autónomo (cada ${intervaloHoras} horas)`);
-    
-    // Ejecutar inmediatamente al iniciar
-    this.ejecutar();
+    // NO ejecutar inmediatamente al iniciar para ahorrar cuota en reinicios frecuentes (dev)
+    // this.ejecutar();
 
     // Programar ejecuciones periódicas
     const intervaloMs = intervaloHoras * 60 * 60 * 1000;
     this.intervalId = setInterval(() => {
       this.ejecutar();
     }, intervaloMs);
-
-    console.log(`✅ Job de análisis autónomo iniciado correctamente`);
   }
 
   // Detener job
@@ -53,9 +49,9 @@ class AnalisisAutonomoJob {
 
     try {
       console.log('🔄 Ejecutando análisis autónomo...');
-      
+
       const resultado = await this.analisisAutonomo.ejecutarTodosLosAnalisis();
-      
+
       const tiempo = Date.now() - inicio;
       this.ultimaEjecucion = new Date();
 

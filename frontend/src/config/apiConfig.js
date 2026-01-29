@@ -10,7 +10,8 @@ const ENDPOINTS_CAJAS = [
   '/comprobantes',
   '/estudiantes-compromisos-concluidos',
   '/servicios-estudiante',
-  '/ingresos-academicos' // Para Cajero es escritura, para Admin/Director es solo lectura
+  '/ingresos-academicos', // Para Cajero es escritura, para Admin/Director es solo lectura
+  '/ocr-comprobantes' // Bandeja de comprobantes OCR para cajero
 ];
 
 // Endpoints que están en ambos backends (lectura para Admin/Director, lectura/escritura para Cajero)

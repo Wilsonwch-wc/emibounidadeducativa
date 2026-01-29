@@ -1,3 +1,5 @@
+require('dotenv').config();
+
 const express = require('express');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
@@ -6,6 +8,8 @@ const whatsappRoutes = require('./microservices/academia/whatsappRoutes');
 const aiAdminRoutes = require('./microservices/academia/ai-admin-routes');
 const notificacionesRoutes = require('./microservices/academia/notificaciones-routes');
 const documentosRoutes = require('./microservices/academia/documentosRoutes');
+const ocrComprobantesPublicRoutes = require('./microservices/academia/ocrComprobantesPublicRoutes');
+const ocrComprobantesRoutes = require('./microservices/academia/ocrComprobantesRoutes');
 const { configurarRutasUsuarios } = require('./microservices/academia/Usuarios');
 const { configurarRutasEstudiantes } = require('./microservices/academia/Estudiantes');
 const { configurarRutasGestionAcademica } = require('./microservices/academia/GestionAcademico');
@@ -13,7 +17,19 @@ const reporteInscripcionRoutes = require('./microservices/academia/ReporteInscri
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+// Aumentar límite de tamaño para JSON y URL-encoded (50MB)
+// Importante: NO intentar parsear multipart/form-data como JSON o URL-encoded
+const jsonParser = express.json({ limit: '50mb' });
+const urlEncodedParser = express.urlencoded({ limit: '50mb', extended: true });
+app.use((req, res, next) => {
+  const contentType = req.headers['content-type'] || '';
+  if (contentType.startsWith('multipart/form-data')) {
+    return next(); // Saltar ambos parsers para multipart
+  }
+  jsonParser(req, res, () => {
+    urlEncodedParser(req, res, next);
+  });
+});
 const { authMiddleware } = require('./middleware/auth');
 
 // Rutas de WhatsApp
@@ -24,6 +40,10 @@ app.use('/api/ai-admin', aiAdminRoutes);
 app.use('/api/notificaciones', notificacionesRoutes);
 // Rutas de gestión de documentos del agente inteligente
 app.use('/api/documentos-agente', documentosRoutes);
+// Rutas de comprobantes OCR (lectura por panel/admin)
+app.use('/api/ocr-comprobantes', ocrComprobantesRoutes);
+// Ruta pública para recepción de comprobantes (padres/tutores)
+app.use('/api/ocr-comprobantes-public', ocrComprobantesPublicRoutes);
 
 // Configurar rutas de usuarios y autenticación
 configurarRutasUsuarios(app, pool, authMiddleware, jwt);
@@ -70,7 +90,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'tu_clave_secreta_super_segura_2024
 app.get('/api/ping', async (req, res) => {
   try {
     const startTime = Date.now();
-    
+
     // Realizar una consulta más completa para verificar el estado
     const [result] = await pool.query(`
       SELECT 
@@ -81,13 +101,13 @@ app.get('/api/ping', async (req, res) => {
         @@global.max_connections as max_connections,
         (SELECT COUNT(*) FROM information_schema.processlist) as active_connections
     `);
-    
+
     const responseTime = Date.now() - startTime;
-    
+
     if (result && result.length > 0) {
       const dbInfo = result[0];
-      res.json({ 
-        ok: true, 
+      res.json({
+        ok: true,
         message: 'Conexión a la base de datos exitosa',
         servicio: 'backend-principal',
         puerto: process.env.PORT || 3001,
@@ -116,8 +136,8 @@ app.get('/api/ping', async (req, res) => {
     }
   } catch (error) {
     // Log silenciado - solo respuesta HTTP
-    res.status(500).json({ 
-      ok: false, 
+    res.status(500).json({
+      ok: false,
       message: 'Error de conexión a la base de datos',
       timestamp: new Date().toISOString(),
       error: {
@@ -142,54 +162,60 @@ const PORT = process.env.PORT || 3001;
 async function verificarConexionBD() {
   const maxReintentos = 3;
   const tiempoEspera = 2000; // 2 segundos entre reintentos
-  
+
   for (let intento = 1; intento <= maxReintentos; intento++) {
     try {
       // Intentar una consulta real para verificar la conexión
       const [result] = await pool.query('SELECT 1 as test, NOW() as timestamp, DATABASE() as database_name, VERSION() as mysql_version');
-      
+
       if (result && result.length > 0) {
-        console.log('✅ Conexión a la base de datos exitosa');
         return true;
       } else {
         throw new Error('La consulta no devolvió resultados esperados');
       }
     } catch (error) {
+      console.error(`❌ Error intentando conectar a la base de datos (intento ${intento}/${maxReintentos}):`, error.message);
       if (intento < maxReintentos) {
         await new Promise(resolve => setTimeout(resolve, tiempoEspera));
       }
     }
   }
-  
+
   console.error('❌ Error de conexión a la base de datos');
   return false;
 }
-
 
 async function iniciarServidor() {
   try {
     // Verificar conexión a la base de datos antes de iniciar el servidor
     const conexionExitosa = await verificarConexionBD();
-    
+
     if (!conexionExitosa) {
-      // Log silenciado para errores críticos
+      console.error('❌ No se pudo establecer conexión con la base de datos. Abortando inicio del servidor.');
       process.exit(1);
       return;
     }
-    
+
+    // Inicializar servicio de WhatsApp de forma centralizada (singleton)
+    // Esto permite que el panel admin vea estado/QR y que se mantenga la sesión en .wwebjs_auth
+    const { inicializar: inicializarWhatsApp } = require('./microservices/academia/whatsappServiceSingleton');
+    inicializarWhatsApp().catch((err) => {
+      console.error('⚠️ [index] Error al inicializar WhatsApp:', err.message);
+    });
+
     // Si la conexión es exitosa, iniciar el servidor
     const server = app.listen(PORT, '0.0.0.0', () => {
-      console.log(`✅ Servidor Backend Principal escuchando en puerto: ${PORT}`);
-      console.log(`📍 URL local: http://localhost:${PORT}`);
-      console.log(`🔐 Servicio: Backend Principal (Admin/Secretaria/Director)`);
+      const addr = server.address();
+      console.log(`🚀 [index] Servidor backend escuchando en http://${addr.address === '0.0.0.0' ? 'localhost' : addr.address}:${PORT}`);
+      console.log(`🌐 [index] Endpoint de prueba: http://localhost:${PORT}/api/ping`);
     });
-    
+
     // Manejar errores del servidor
     server.on('error', (error) => {
       // Log silenciado - solo cerrar proceso
       process.exit(1);
     });
-    
+
     // Manejar cierre graceful del servidor
     const gracefulShutdown = async (signal) => {
       // Log silenciado
@@ -201,26 +227,26 @@ async function iniciarServidor() {
         }
         process.exit(0);
       });
-      
+
       // Forzar cierre después de 10 segundos
       setTimeout(() => {
         process.exit(1);
       }, 10000);
     };
-    
+
     process.on('SIGINT', () => gracefulShutdown('SIGINT'));
     process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-    
+
     // Manejar errores no capturados (silenciado)
     process.on('uncaughtException', (error) => {
       gracefulShutdown('uncaughtException');
     });
-    
+
     process.on('unhandledRejection', (reason, promise) => {
       // No cerrar el servidor para errores no críticos
       const errorMessage = reason?.message || String(reason);
       const errorCode = reason?.code;
-      
+
       // Errores que no deberían cerrar el servidor
       const nonCriticalErrors = [
         'EBUSY',
@@ -229,29 +255,30 @@ async function iniciarServidor() {
         'Timeout',
         'ENOENT' // Archivo no encontrado
       ];
-      
-      const isNonCritical = nonCriticalErrors.some(err => 
+
+      const isNonCritical = nonCriticalErrors.some(err =>
         errorMessage.includes(err) || errorCode === err
       );
-      
+
       if (isNonCritical) {
         return; // No cerrar el servidor
       }
-      
+
       // Solo cerrar en casos realmente críticos
       if (errorMessage.includes('FATAL') || errorMessage.includes('CRITICAL')) {
         gracefulShutdown('unhandledRejection');
       }
     });
-    
+
   } catch (error) {
-    // Log silenciado para errores fatales
+    console.error('❌ Error fatal al iniciar el servidor:', error);
     process.exit(1);
   }
 }
 
 // Solo iniciar el servidor si este archivo se ejecuta directamente
 if (require.main === module) {
+  console.log('🔧 [index] iniciarServidor() llamado (require.main === module)');
   iniciarServidor();
 }
 

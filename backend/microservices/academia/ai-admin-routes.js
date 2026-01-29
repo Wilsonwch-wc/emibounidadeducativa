@@ -3,11 +3,11 @@
 
 const express = require('express');
 const pool = require('./config');
-const { 
-  ejecutarAgente, 
-  registrarConsulta, 
+const {
+  ejecutarAgente,
+  registrarConsulta,
   obtenerReportesConsultas,
-  inicializarAgente 
+  inicializarAgente
 } = require('./agenteInteligente');
 const ConversacionManager = require('./conversacionManager');
 const { authMiddleware } = require('../../middleware/auth');
@@ -19,6 +19,10 @@ const conversacionManager = new ConversacionManager(pool);
 
 // Inicializar servicios de notificaciones
 let notificacionesService = null;
+
+// De-duplicador de mensajes para evitar doble procesamiento ( race conditions o reintentos)
+const mensajesRecientes = new Set();
+const TIEMPO_DEDUPLICACION = 5000; // 5 segundos
 
 function inicializarServiciosNotificaciones() {
   const whatsappService = obtenerInstancia();
@@ -54,56 +58,100 @@ const verificarPermisos = (rolesPermitidos = []) => {
   };
 };
 
-// Inicializar agente al cargar el módulo
+// Estado de inicialización del agente para el panel admin
 let agenteInicializado = false;
-inicializarAgente()
-  .then(async () => {
-    agenteInicializado = true;
+let inicializacionEnCurso = false;
+
+async function asegurarAgenteInicializado() {
+  if (agenteInicializado) return;
+  if (inicializacionEnCurso) {
+    // Si ya se está inicializando, esperar a que termine (máximo 60s)
+    let intentos = 0;
+    const maxIntentos = 120;
+    return new Promise((resolve, reject) => {
+      const timer = setInterval(() => {
+        intentos++;
+        if (agenteInicializado) {
+          clearInterval(timer);
+          return resolve();
+        }
+        if (!inicializacionEnCurso && !agenteInicializado) {
+          // Falló la inicialización
+          clearInterval(timer);
+          return reject(new Error('Inicialización del agente fallida'));
+        }
+        if (intentos >= maxIntentos) {
+          clearInterval(timer);
+          return reject(new Error('Timeout esperando inicialización del agente'));
+        }
+      }, 500);
+    });
+  }
+
+  inicializacionEnCurso = true;
+  try {
+    console.log('🤖 [ai-admin] Iniciando inicialización del agente para panel admin...');
+    await inicializarAgente();
+
     // Inicializar gestor de conversaciones
     await conversacionManager.inicializar();
     // Inicializar tabla de documentos
     const documentosService = require('./documentosService');
     await documentosService.inicializarTablaDocumentos();
-    // Logs silenciados - solo inicialización interna
-    
+
     // Limpiar sesiones antiguas cada 24 horas
     setInterval(async () => {
       await conversacionManager.limpiarSesionesAntiguas();
     }, 24 * 60 * 60 * 1000);
-  })
-  .catch(error => {
-    // Log silenciado - error de inicialización
-  });
+
+    agenteInicializado = true;
+    console.log('✅ [ai-admin] Agente para panel admin inicializado correctamente');
+  } catch (error) {
+    console.error('❌ [ai-admin] Error al inicializar agente para panel admin:', error);
+    throw error;
+  } finally {
+    inicializacionEnCurso = false;
+  }
+}
 
 // Endpoint principal de chat para admin (requiere autenticación)
 router.post('/chat', authMiddleware, verificarPermisos(), async (req, res) => {
   const { mensaje, sesion_id } = req.body;
 
-  if (!mensaje || typeof mensaje !== 'string') {
-    return res.status(400).json({ 
-      ok: false, 
-      message: 'El campo "mensaje" es requerido.' 
-    });
+  // De-duplicación: evitar procesar el mismo mensaje en la misma sesión casi al mismo tiempo
+  const deduplicacionKey = `${sesion_id || 'new'}-${mensaje.trim()}`;
+  if (mensajesRecientes.has(deduplicacionKey)) {
+    console.log('🚫 [chat] Ignorando petición duplicada detectada');
+    return res.json({ ok: true, respuesta: 'Procesando mensaje...', duplicado: true });
   }
 
-  if (!agenteInicializado) {
-    return res.status(503).json({
-      ok: false,
-      message: 'El agente inteligente aún se está inicializando. Por favor, intenta de nuevo en unos momentos.'
-    });
-  }
+  mensajesRecientes.add(deduplicacionKey);
+  setTimeout(() => mensajesRecientes.delete(deduplicacionKey), TIEMPO_DEDUPLICACION);
 
   try {
+    // Asegurar que el agente esté listo antes de procesar la consulta
+    if (!agenteInicializado) {
+      try {
+        await asegurarAgenteInicializado();
+      } catch (initError) {
+        console.error('❌ [chat] No se pudo inicializar el agente al vuelo:', initError);
+        return res.status(503).json({
+          ok: false,
+          message: 'El agente inteligente no pudo inicializarse. Revisa los logs del backend.'
+        });
+      }
+    }
+
     const usuarioId = req.user?.id || null;
-    
+
     // Obtener o crear sesión
     let sesionId = sesion_id;
     if (!sesionId) {
       sesionId = await conversacionManager.obtenerOCrearSesion(
-        usuarioId, 
-        'admin', 
-        null, 
-        { 
+        usuarioId,
+        'admin',
+        null,
+        {
           usuario_id: usuarioId,
           usuario: req.user.usuario,
           nombre: req.user.nombre,
@@ -114,7 +162,7 @@ router.post('/chat', authMiddleware, verificarPermisos(), async (req, res) => {
 
     // Obtener historial de conversación
     const historial = await conversacionManager.obtenerHistorial(sesionId, 5);
-    
+
     // Preparar información del usuario para personalizar respuestas
     const infoUsuario = {
       id: usuarioId,
@@ -134,11 +182,11 @@ router.post('/chat', authMiddleware, verificarPermisos(), async (req, res) => {
     ].some(p => mensajeLower.includes(p));
 
     let resultado;
-    
+
     // Si es comando de notificación y el usuario tiene permisos, procesarlo
     if (esComandoNotificacion && (infoUsuario.rol === 'Administrador' || infoUsuario.rol === 'Director')) {
       inicializarServiciosNotificaciones();
-      
+
       // Extraer mensaje y fecha del comando usando el agente
       try {
         // Extraer el mensaje manualmente primero (más confiable)
@@ -167,7 +215,7 @@ router.post('/chat', authMiddleware, verificarPermisos(), async (req, res) => {
         if (mensajeExtraido.length > 0) {
           mensajeExtraido = mensajeExtraido.charAt(0).toUpperCase() + mensajeExtraido.slice(1);
         }
-        
+
         // Agregar punto final si no lo tiene
         if (mensajeExtraido && !mensajeExtraido.match(/[.!?]$/)) {
           mensajeExtraido += '.';
@@ -196,12 +244,13 @@ Responde SOLO en formato JSON:
   }
 }`;
 
+
         const resultadoExtraccion = await ejecutarAgente(
           promptExtraccion,
           pool,
           usuarioId,
           null,
-          [],
+          [], // NO usar historial para extracción, evita duplicados
           infoUsuario
         );
 
@@ -228,12 +277,12 @@ Responde SOLO en formato JSON:
 
         // VALIDACIÓN CRÍTICA: Si el mensaje dice "a todos", eliminar TODOS los filtros
         const mensajeLower = mensaje.toLowerCase();
-        const tieneTodos = mensajeLower.includes('a todos') || 
-                             mensajeLower.includes('todos los padres') || 
-                             mensajeLower.includes('todos los tutores') ||
-                             mensajeLower.includes('a todos los padres') ||
-                             mensajeLower.includes('a todos los tutores');
-        
+        const tieneTodos = mensajeLower.includes('a todos') ||
+          mensajeLower.includes('todos los padres') ||
+          mensajeLower.includes('todos los tutores') ||
+          mensajeLower.includes('a todos los padres') ||
+          mensajeLower.includes('a todos los tutores');
+
         if (tieneTodos) {
           console.log('🔍 Detectado "a todos" en el mensaje - eliminando TODOS los filtros académicos');
           console.log('📋 Filtros ANTES de eliminar:', datosNotificacion.filtros);
@@ -300,16 +349,18 @@ Responde SOLO en formato JSON:
         // No relanzar el error para evitar que afecte otros procesos
       }
     } else {
-      // Ejecutar agente normalmente
+      // SOLO ejecutar agente si NO es comando de notificación
+      // Esto evita duplicados - ejecutarAgente ya se llamó arriba para extraer datos
       resultado = await ejecutarAgente(
-        mensaje.trim(), 
-        pool, 
-        usuarioId, 
-        null, 
+        mensaje.trim(),
+        pool,
+        usuarioId,
+        null,
         historial,
         infoUsuario
       );
     }
+
 
     // Guardar mensaje del usuario
     await conversacionManager.agregarMensaje(
@@ -372,8 +423,8 @@ router.get('/reportes/consultas', authMiddleware, verificarPermisos(['Administra
 router.get('/health', (req, res) => {
   res.json({
     ok: agenteInicializado,
-    message: agenteInicializado 
-      ? 'Agente Inteligente operativo' 
+    message: agenteInicializado
+      ? 'Agente Inteligente operativo'
       : 'Agente Inteligente inicializando...',
     modelo: 'gemini-pro',
     herramientas: ['fecha_hora', 'base_datos', 'reglamento'],
@@ -386,10 +437,10 @@ router.get('/sesion/:sesionId/historial', authMiddleware, verificarPermisos(), a
   try {
     const { sesionId } = req.params;
     const limite = parseInt(req.query.limite) || 20;
-    
+
     const historial = await conversacionManager.obtenerHistorial(sesionId, limite);
     const infoSesion = await conversacionManager.obtenerInfoSesion(sesionId);
-    
+
     return res.json({
       ok: true,
       sesion: infoSesion,
@@ -409,11 +460,11 @@ router.get('/sesion/:sesionId/historial', authMiddleware, verificarPermisos(), a
 router.get('/sugerencias-preinscripcion/:estudianteId', authMiddleware, verificarPermisos(), async (req, res) => {
   try {
     const { estudianteId } = req.params;
-    
+
     // Obtener historial del año anterior (si estamos en 2026, buscar 2025)
     const anioActual = new Date().getFullYear();
     const anioAnterior = anioActual - 1;
-    
+
     const [inscripciones] = await pool.query(`
       SELECT 
         i.id,
@@ -457,7 +508,7 @@ router.get('/sugerencias-preinscripcion/:estudianteId', authMiddleware, verifica
     }
 
     const inscripcionAnterior = inscripciones[0];
-    
+
     // Obtener siguiente nivel
     const [siguienteNivel] = await pool.query(`
       SELECT id, nombre 
@@ -470,7 +521,7 @@ router.get('/sugerencias-preinscripcion/:estudianteId', authMiddleware, verifica
     // Construir sugerencias estructuradas SOLO con información directa de la BD
     // NO llamar al agente para evitar mensajes genéricos
     const sugerencias = [];
-    
+
     if (siguienteNivel.length > 0) {
       sugerencias.push({
         tipo: 'nivel',
@@ -478,7 +529,7 @@ router.get('/sugerencias-preinscripcion/:estudianteId', authMiddleware, verifica
         valor: siguienteNivel[0].id
       });
     }
-    
+
     if (inscripcionAnterior.turno) {
       sugerencias.push({
         tipo: 'turno',
@@ -486,7 +537,7 @@ router.get('/sugerencias-preinscripcion/:estudianteId', authMiddleware, verifica
         valor: inscripcionAnterior.turno
       });
     }
-    
+
     if (inscripcionAnterior.beca_descripcion) {
       sugerencias.push({
         tipo: 'beca',
@@ -518,14 +569,14 @@ router.post('/sesion/nueva', authMiddleware, verificarPermisos(), async (req, re
   try {
     const usuarioId = req.user?.id || null;
     const { tipo_sesion = 'admin', identificador_externo = null, contexto = {} } = req.body;
-    
+
     const sesionId = await conversacionManager.obtenerOCrearSesion(
       usuarioId,
       tipo_sesion,
       identificador_externo,
       contexto
     );
-    
+
     return res.json({
       ok: true,
       sesion_id: sesionId

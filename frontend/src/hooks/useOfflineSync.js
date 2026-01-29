@@ -26,6 +26,41 @@ export function useOfflineSync() {
   }, []);
 
   useEffect(() => {
+    // Heartbeat para detectar backend offline rápidamente
+    let heartbeatInterval = null;
+    let lastSuccessfulPing = Date.now();
+    
+    const pingBackend = async () => {
+      try {
+        const token = localStorage.getItem('token');
+        const apiUrl = `http://${window.location.hostname}:3001/api/ping`;
+        
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3000); // 3 segundos timeout
+        
+        const response = await fetch(apiUrl, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+        }).finally(() => clearTimeout(timeoutId));
+        
+        if (response.ok) {
+          lastSuccessfulPing = Date.now();
+          backendOfflineRef.current = false;
+        } else {
+          // Si el ping falla, considerar backend offline
+          if (Date.now() - lastSuccessfulPing > 10000) { // Si no hay ping exitoso en 10 segundos
+            backendOfflineRef.current = true;
+          }
+        }
+      } catch (error) {
+        // Error de conexión - backend probablemente offline
+        if (Date.now() - lastSuccessfulPing > 10000) {
+          backendOfflineRef.current = true;
+        }
+      }
+    };
+    
     // Detectar cuando hay requests pendientes (backend offline aunque navegador online)
     const checkBackendStatus = async () => {
       if (navigator.onLine) {
@@ -33,8 +68,6 @@ export function useOfflineSync() {
         if (pending.length > 0) {
           // Hay requests pendientes, el backend probablemente está offline
           backendOfflineRef.current = true;
-        } else {
-          backendOfflineRef.current = false;
         }
       }
     };
@@ -44,10 +77,19 @@ export function useOfflineSync() {
       const browserOnline = navigator.onLine;
       setIsOnlineState(browserOnline);
       await checkBackendStatus();
+      // Hacer ping inicial
+      if (browserOnline) {
+        await pingBackend();
+      }
     };
     
     checkOnline();
     updatePendingCount();
+    
+    // Heartbeat cada 5 segundos para detectar backend offline rápidamente
+    if (navigator.onLine) {
+      heartbeatInterval = setInterval(pingBackend, 5000);
+    }
 
     // Listeners para cambios de conexión
     const handleOnline = async () => {
@@ -131,6 +173,9 @@ export function useOfflineSync() {
       window.removeEventListener('offline', handleOffline);
       clearInterval(syncInterval);
       clearInterval(countInterval);
+      if (heartbeatInterval) {
+        clearInterval(heartbeatInterval);
+      }
     };
   }, [updatePendingCount]); // Solo updatePendingCount en dependencias
 
@@ -161,8 +206,13 @@ export function useOfflineSync() {
     }
   }, [updatePendingCount]);
 
+  // Combinar estado del navegador con estado del backend
+  const isBackendOnline = !backendOfflineRef.current;
+  const effectiveOnline = isOnlineState && isBackendOnline;
+
   return {
-    isOnline: isOnlineState,
+    isOnline: effectiveOnline,
+    isBackendOnline,
     pendingCount,
     syncing,
     lastSync,

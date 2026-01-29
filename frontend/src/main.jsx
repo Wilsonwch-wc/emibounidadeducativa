@@ -9,7 +9,7 @@ import App from './App.jsx'
 // Configurar fetch offline (solo una vez)
 if (typeof window !== 'undefined') {
   setupOfflineFetch();
-  
+
   // Limpiar requests antiguos al iniciar (sin bloquear)
   cleanOldRequests().catch(console.error);
 }
@@ -45,7 +45,7 @@ if ('serviceWorker' in navigator) {
         console.warn('Error verificando actualizaciones SW:', error);
       }
     }, 2 * 60 * 60 * 1000); // Cada 2 horas
-    
+
     // Limpiar intervalo si es necesario
     if (typeof window !== 'undefined') {
       window.addEventListener('beforeunload', () => {
@@ -65,7 +65,8 @@ if ('Notification' in window && Notification.permission === 'default') {
 }
 
 createRoot(document.getElementById('root')).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+  // StrictMode deshabilitado - causaba llamadas duplicadas por doble-render en desarrollo
+  // <StrictMode>
+  <App />
+  // </StrictMode>,
 )

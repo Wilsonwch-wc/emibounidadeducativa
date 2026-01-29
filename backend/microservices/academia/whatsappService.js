@@ -2,9 +2,9 @@
 const originalLog = console.log;
 const originalInfo = console.info;
 const originalWarn = console.warn;
-console.log = () => {};
-console.info = () => {};
-console.warn = () => {};
+console.log = () => { };
+console.info = () => { };
+console.warn = () => { };
 require('dotenv').config();
 console.log = originalLog;
 console.info = originalInfo;
@@ -15,8 +15,23 @@ const pool = require('./config');
 const { ejecutarAgente } = require('./agenteInteligente');
 const fs = require('fs');
 const path = require('path');
-const axios = require('axios');
-const FormData = require('form-data');
+
+const WHATSAPP_DEBUG =
+  process.env.WHATSAPP_DEBUG === 'true' || process.env.WHATSAPP_DEBUG === '1';
+const infoLog = (...args) => console.log(...args);
+const debugLog = (...args) => {
+  if (WHATSAPP_DEBUG) console.log(...args);
+};
+
+// Carpeta donde se guardan comprobantes descargados desde WhatsApp (evidencia)
+const MSM_COMPROBANTES_DIR = path.join(process.cwd(), 'msmcomprobantes');
+try {
+  if (!fs.existsSync(MSM_COMPROBANTES_DIR)) {
+    fs.mkdirSync(MSM_COMPROBANTES_DIR, { recursive: true });
+  }
+} catch (e) {
+  // Si no se puede crear, no bloquear el servicio
+}
 
 class WhatsAppService {
   constructor() {
@@ -25,7 +40,152 @@ class WhatsAppService {
     this.qrCode = null;
     this.qrImage = null;
     this.phoneNumber = null;
+    this.serverStartTime = Date.now(); // Timestamp de cuando se inició el servidor
+    // Ventana de gracia para no “perder” mensajes durante la sincronización inicial.
+    // Configurable con WHATSAPP_GRACE_MS (por defecto: 5 minutos).
+    this.graceMs = Number(process.env.WHATSAPP_GRACE_MS || 5 * 60 * 1000);
     this.initializing = false;
+    this._sendSeenPatched = false;
+    this._downloadPatched = false;
+    this._unreadPollDone = false;
+    this._unreadPollInterval = null;
+  }
+
+  // Parchea WhatsApp Web para que no falle al intentar marcar como leído (sendSeen/markedUnread).
+  // WhatsApp cambia internamente y a veces rompe whatsapp-web.js; este parche evita que el bot se quede sin responder.
+  async parchearSendSeen() {
+    if (!this.client || !this.client.pupPage) return false;
+    if (this._sendSeenPatched) return true;
+
+    const page = this.client.pupPage;
+
+    try {
+      // Verificar que la página no esté cerrada
+      if (page.isClosed()) {
+        console.warn('⚠️ Página cerrada, no se puede aplicar parche sendSeen');
+        return false;
+      }
+
+      // Intentar varias veces porque WWebJS puede tardar en estar disponible
+      for (let i = 0; i < 12; i++) {
+        try {
+          // Verificar nuevamente antes de cada intento
+          if (page.isClosed()) return false;
+
+          const patched = await Promise.race([
+            page.evaluate(() => {
+              if (!window.WWebJS || typeof window.WWebJS.sendSeen !== 'function') return false;
+
+              const original = window.WWebJS.sendSeen.bind(window.WWebJS);
+              window.WWebJS.sendSeen = async (...args) => {
+                try {
+                  return await original(...args);
+                } catch (e) {
+                  return null;
+                }
+              };
+
+              return true;
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 3000))
+          ]);
+
+          if (patched) {
+            this._sendSeenPatched = true;
+            console.log('🩹 Parche sendSeen aplicado (evita error markedUnread)');
+            return true;
+          }
+        } catch (evalError) {
+          // Si es error de contexto destruido, esperar y reintentar
+          if (evalError.message.includes('destroyed') || evalError.message.includes('context')) {
+            await new Promise(r => setTimeout(r, 1000));
+            continue;
+          }
+          // Otros errores, continuar con siguiente intento
+        }
+
+        await new Promise(r => setTimeout(r, 500));
+      }
+    } catch (error) {
+      // No romper la inicialización si el parche falla
+      console.warn('⚠️ No se pudo aplicar parche sendSeen (no crítico):', error.message);
+    }
+
+    return false;
+  }
+
+  // Parche para evitar errores de downloadMedia con addAnnotations (cambios en Web WhatsApp)
+  async parchearDownloadMedia() {
+    if (!this.client || !this.client.pupPage) return false;
+    if (this._downloadPatched) return true;
+
+    const page = this.client.pupPage;
+
+    try {
+      // Verificar que la página no esté cerrada
+      if (page.isClosed()) {
+        console.warn('⚠️ Página cerrada, no se puede aplicar parche downloadMedia');
+        return false;
+      }
+
+      const patched = await Promise.race([
+        page.evaluate(() => {
+          try {
+            // Stub mínimo para qpl que ahora espera addAnnotations
+            const makeQpl = () => ({
+              addAnnotations() { return this; },
+              addDataPoint() { return this; },
+              addDataPoints() { return this; },
+              addPoint() { return this; },
+              endSuccess() { return this; },
+              endFailure() { return this; }
+            });
+
+            // Si WhatsApp espera window.qpl, darle un stub
+            if (!window.qpl) {
+              window.qpl = {
+                inProgress: () => makeQpl(),
+                start: () => makeQpl()
+              };
+            }
+
+            // Parchear DownloadManager para inyectar downloadQpl si falta
+            if (window.Store && window.Store.DownloadManager && typeof window.Store.DownloadManager.downloadAndMaybeDecrypt === 'function') {
+              const original = window.Store.DownloadManager.downloadAndMaybeDecrypt;
+              window.Store.DownloadManager.downloadAndMaybeDecrypt = (opts) => {
+                if (!opts.downloadQpl) {
+                  opts.downloadQpl = {
+                    inProgress: () => makeQpl(),
+                    start: () => makeQpl()
+                  };
+                }
+                return original(opts);
+              };
+              return true;
+            }
+          } catch (e) {
+            return false;
+          }
+          return false;
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 3000))
+      ]);
+
+      if (patched) {
+        this._downloadPatched = true;
+        console.log('🩹 Parche downloadMedia aplicado (stub addAnnotations)');
+        return true;
+      }
+    } catch (error) {
+      // No romper la inicialización si el parche falla
+      if (error.message.includes('destroyed') || error.message.includes('context')) {
+        console.warn('⚠️ Contexto destruido al aplicar parche downloadMedia (no crítico)');
+      } else {
+        console.warn('⚠️ No se pudo aplicar parche downloadMedia (no crítico):', error.message);
+      }
+    }
+
+    return false;
   }
 
   async initialize() {
@@ -46,6 +206,11 @@ class WhatsAppService {
       this.qrCode = null;
       this.qrImage = null;
       this.phoneNumber = null;
+      this._unreadPollDone = false;
+      if (this._unreadPollInterval) {
+        clearInterval(this._unreadPollInterval);
+        this._unreadPollInterval = null;
+      }
 
       this.client = new Client({
         authStrategy: new LocalAuth({
@@ -60,17 +225,22 @@ class WhatsAppService {
             '--disable-accelerated-2d-canvas',
             '--no-first-run',
             '--no-zygote',
-            '--disable-gpu'
-          ]
+            '--disable-gpu',
+            '--disable-web-security',
+            '--disable-features=IsolateOrigins,site-per-process'
+          ],
+          timeout: 60000 // Aumentar timeout a 60 segundos
         }
       });
 
       // Evento QR - se dispara cuando se genera un nuevo QR
       this.client.on('qr', async (qr) => {
+        console.log('📱 QR generado correctamente');
         this.qrCode = qr;
-        
+
         try {
           this.qrImage = await QRGenerator.generateQRImage(qr);
+          console.log('✅ QR imagen generada correctamente');
         } catch (error) {
           console.error('❌ Error generando QR como imagen:', error);
         }
@@ -78,56 +248,153 @@ class WhatsAppService {
 
       // Evento authenticated - se dispara cuando se escanea el QR
       this.client.on('authenticated', () => {
+        console.log('✅ WhatsApp autenticado correctamente');
         this.qrCode = null;
         this.qrImage = null;
-        
+
         // Verificar periódicamente si el cliente está listo después de autenticarse
         // El evento 'ready' a veces no se dispara, así que verificamos manualmente
         let intentos = 0;
         const maxIntentos = 40; // 40 intentos = 20 segundos
-        
+
         const verificarListo = setInterval(async () => {
           intentos++;
           try {
             if (this.client) {
-              // Intentar obtener el estado del cliente
-              const state = await this.client.getState();
-              
+              // Intentar obtener el estado del cliente con timeout
+              const state = await Promise.race([
+                this.client.getState(),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 2000))
+              ]).catch(() => null);
+
               // Si el estado es CONNECTED, marcar como listo (incluso si info no está disponible aún)
               if (state === 'CONNECTED') {
                 this.isReady = true;
                 this.qrCode = null;
                 this.qrImage = null;
-                
+                this.serverStartTime = Date.now();
+                console.log(
+                  `✅ Servidor listo a las ${new Date().toLocaleString('es-BO')} - Solo se responden mensajes que lleguen a partir de ahora`
+                );
+
+                // Intentar obtener el número de teléfono inmediatamente
+                try {
+                  const info = await Promise.race([
+                    this.client.info,
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 3000))
+                  ]).catch(() => null);
+
+                  if (info && info.wid) {
+                    let numeroAutenticado = null;
+                    if (info.wid.user) {
+                      numeroAutenticado = info.wid.user;
+                    } else if (info.wid._serialized) {
+                      numeroAutenticado = info.wid._serialized.split('@')[0];
+                    }
+
+                    if (numeroAutenticado) {
+                      const numeroNormalizado = this.normalizarNumero(numeroAutenticado);
+                      console.log(`📱 Número autenticado después de escanear QR: ${numeroAutenticado} -> Normalizado: ${numeroNormalizado}`);
+                      this.phoneNumber = numeroAutenticado;
+                    }
+                  }
+                } catch (phoneError) {
+                  console.warn(`⚠️ No se pudo obtener número inmediatamente: ${phoneError.message}`);
+                }
+
                 // Intentar obtener el número de teléfono en segundo plano (no bloquear)
                 this.obtenerNumeroTelefono().catch(() => {
                   // Ignorar errores, el número se obtendrá más tarde
                 });
-                
+
+                // Aplicar parches en segundo plano (no críticos)
+                setTimeout(() => {
+                  this.parchearSendSeen().catch(() => { });
+                  this.parchearDownloadMedia().catch(() => { });
+                }, 3000); // Esperar 3 segundos para que la página esté completamente estable
+
+                // Poll inicial + poll periódico cada 60s (mensajes en tiempo real que no emiten message/message_create)
+                setTimeout(() => {
+                  runUnreadPoll().catch(() => { });
+                  startPeriodicUnreadPoll();
+                }, 8000);
+
                 clearInterval(verificarListo);
                 return;
               }
             }
           } catch (error) {
-            // Aún no está listo, continuar verificando
-            if (intentos >= maxIntentos) {
-              console.warn('⚠️ No se pudo verificar que el cliente esté listo después de autenticarse');
-              clearInterval(verificarListo);
+            // Si es error de contexto destruido, esperar más tiempo antes de reintentar
+            if (error.message && (error.message.includes('destroyed') || error.message.includes('context'))) {
+              // Esperar un poco más antes del siguiente intento
+              await new Promise(r => setTimeout(r, 1000));
             }
+            // Otros errores: continuar verificando normalmente
           }
-        }, 500); // Verificar cada 500ms
+
+          // Si excedemos los intentos máximos, limpiar el intervalo
+          if (intentos >= maxIntentos) {
+            clearInterval(verificarListo);
+            console.warn('⚠️ Timeout verificando estado de WhatsApp (continuará en segundo plano)');
+          }
+        }, 500);
       });
 
       // Evento ready - se dispara cuando el cliente está completamente listo
       this.client.on('ready', async () => {
+        console.log('✅ WhatsApp está completamente listo (evento ready)');
         this.isReady = true;
         this.qrCode = null;
         this.qrImage = null;
-        
-        // Obtener número de teléfono en segundo plano
+        this.serverStartTime = Date.now();
+        console.log(
+          `✅ Servidor listo a las ${new Date().toLocaleString('es-BO')} - Solo se responden mensajes que lleguen a partir de ahora`
+        );
+
+        // Obtener número de teléfono inmediatamente
+        try {
+          const info = await Promise.race([
+            this.client.info,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 3000))
+          ]).catch(() => null);
+
+          if (info && info.wid) {
+            let numeroAutenticado = null;
+            if (info.wid.user) {
+              numeroAutenticado = info.wid.user;
+            } else if (info.wid._serialized) {
+              numeroAutenticado = info.wid._serialized.split('@')[0];
+            }
+
+            if (numeroAutenticado) {
+              const numeroNormalizado = this.normalizarNumero(numeroAutenticado);
+              console.log(`📱 Número autenticado (evento ready): ${numeroAutenticado} -> Normalizado: ${numeroNormalizado}`);
+              this.phoneNumber = numeroAutenticado;
+            } else {
+              console.warn(`⚠️ No se pudo extraer número del evento ready`);
+              console.log(`   Info wid:`, JSON.stringify(info.wid, null, 2));
+            }
+          }
+        } catch (phoneError) {
+          console.warn(`⚠️ Error obteniendo número en evento ready: ${phoneError.message}`);
+        }
+
+        // Obtener número de teléfono en segundo plano (fallback)
         this.obtenerNumeroTelefono().catch(() => {
           // El número se intentará obtener más tarde
         });
+
+        // Aplicar parches en segundo plano después de un delay (no críticos)
+        setTimeout(() => {
+          this.parchearSendSeen().catch(() => { });
+          this.parchearDownloadMedia().catch(() => { });
+        }, 3000); // Esperar 3 segundos para que la página esté completamente estable
+
+        // Poll inicial + poll periódico cada 60s (mensajes en tiempo real que no emiten message/message_create)
+        setTimeout(() => {
+          runUnreadPoll().catch(() => { });
+          startPeriodicUnreadPoll();
+        }, 8000);
       });
 
       // Evento auth_failure
@@ -146,77 +413,455 @@ class WhatsAppService {
         this.qrCode = null;
         this.qrImage = null;
         this.phoneNumber = null;
+        if (this._unreadPollInterval) {
+          clearInterval(this._unreadPollInterval);
+          this._unreadPollInterval = null;
+        }
       });
 
-      // Listener para mensajes entrantes - Integración con agente inteligente
-      this.client.on('message', async (message) => {
+      // Evento loading_screen - se dispara cuando WhatsApp está cargando
+      this.client.on('loading_screen', (percent, message) => {
+        console.log(`⏳ Cargando WhatsApp: ${percent}% - ${message}`);
+      });
+
+      // Convierte _data.from / _data.author (string u objeto {user,_serialized}) a string para .split/.includes
+      const toIdString = (val) => {
+        if (val == null) return null;
+        if (typeof val === 'string') return val;
+        if (typeof val === 'object' && val !== null) {
+          if (typeof val.user === 'string') return val.user;
+          if (typeof val._serialized === 'string') return val._serialized;
+        }
+        return null;
+      };
+
+      const handlerMensaje = async (message) => {
         try {
-          // Ignorar mensajes propios y de grupos
-          if (message.from === 'status@broadcast' || message.from.includes('@g.us') || message.fromMe) {
+          // Verificar que message existe y tiene propiedades básicas
+          if (!message || !message.id) {
+            console.error('❌ [WhatsApp] Mensaje inválido recibido');
+            return;
+          }
+          const idStr = message.id._serialized || (message.id && String(message.id)) || '?';
+          const bodyPreview = String(message.body || '').slice(0, 50);
+          const fromMsg = typeof message.from === 'string' ? message.from : (toIdString(message.from) || '');
+          // Log siempre visible para diagnosticar si llegan eventos y por qué se filtran
+          console.log(`📩 [WhatsApp EVENT] from=${fromMsg || '?'} fromMe=${!!message.fromMe} type=${message.type || '?'} id=${idStr.slice(0, 40)} body="${bodyPreview}"`);
+
+          // Ignorar mensajes del propio bot (evita bucles)
+          if (message.fromMe) {
+            console.log('⏭️ [WhatsApp] Ignorado (fromMe)');
             return;
           }
 
-          // Obtener número del remitente y normalizarlo
-          const numeroRemitente = message.from.split('@')[0];
+          // Ignorar solo mensajes de estado y grupos
+          if (fromMsg === 'status@broadcast' || (fromMsg && fromMsg.includes('@g.us'))) {
+            console.log(`⏭️ [WhatsApp] Ignorado (${fromMsg === 'status@broadcast' ? 'status' : 'grupo'})`);
+            return;
+          }
+          if (message.type === 'e2e_notification') {
+            console.log('⏭️ [WhatsApp] Ignorado (e2e_notification)');
+            return;
+          }
+
+          if (message.timestamp != null) {
+            const mensajeTimestamp = message.timestamp * 1000;
+            if (mensajeTimestamp < this.serverStartTime) {
+              debugLog(`⏭️ [WhatsApp] Ignorado (anterior al inicio del servidor)`);
+              return;
+            }
+          }
+
+          if (this._lastProcessedMsgId === message.id._serialized) {
+            console.log(`🔁 [WhatsApp] Ignorado (duplicado) id=${idStr.slice(0, 30)}`);
+            return;
+          }
+          this._lastProcessedMsgId = message.id._serialized;
+
+          infoLog(`📨 [WhatsApp] Mensaje recibido (${message.type || 'N/A'})`);
+          debugLog(`   from: ${message.from} body: ${String(message.body || '').substring(0, 80)}`);
+          debugLog(`✅ [WhatsApp] Mensaje válido from: ${message.from}`);
+
+          // CRÍTICO: Intentar obtener el número real desde _data si está disponible
+          let numeroDesdeData = null;
+          if (message._data) {
+            const fromStr = toIdString(message._data.from);
+            if (fromStr) {
+              const fromData = fromStr.split('@')[0];
+              if (fromData && fromData.length <= 12) {
+                numeroDesdeData = fromData;
+                debugLog(`📞 [WhatsApp] Número en _data.from: ${numeroDesdeData}`);
+              }
+            }
+            if (!numeroDesdeData && typeof message._data.notifyName === 'string') {
+              const match = message._data.notifyName.match(/(\d{8,12})/);
+              if (match) {
+                numeroDesdeData = match[1];
+                debugLog(`📞 [WhatsApp] Número en _data.notifyName: ${numeroDesdeData}`);
+              }
+            }
+          }
+
+          // CRÍTICO: Obtener el número real del remitente
+          // WhatsApp Web.js ahora usa IDs internos (@lid) en lugar del número real
+          // Necesitamos usar getContactLidAndPhone() para convertir @lid al número real
+          let numeroRemitente = numeroDesdeData || null; // Usar número de _data si está disponible
+
+          // Método 0: CRÍTICO - Resolver número real para IDs LID o c.us no resueltos
+          if (!numeroRemitente && fromMsg && this.client) {
+            try {
+              const authorStr = toIdString(message._data?.author) || toIdString(message.author);
+              if (authorStr && !authorStr.includes('lid')) {
+                numeroRemitente = authorStr.split('@')[0];
+                debugLog(`✅ [WhatsApp] Número desde _data.author/author: ${numeroRemitente}`);
+              }
+
+              // Si sigue sin número y es @lid, usar getContactLidAndPhone (requiere v1.34.5+)
+              if (!numeroRemitente && fromMsg.endsWith('@lid') && typeof this.client.getContactLidAndPhone === 'function') {
+                const result = await this.client.getContactLidAndPhone([fromMsg]);
+                if (result && result.length > 0 && result[0].pn) {
+                  const pn = result[0].pn;
+                  const numeroReal = typeof pn === 'string' ? pn.split('@')[0] : toIdString(pn)?.split('@')[0];
+                  if (numeroReal && numeroReal.length <= 15) {
+                    numeroRemitente = numeroReal;
+                    debugLog(`✅ [WhatsApp] Número real (getContactLidAndPhone): ${numeroRemitente}`);
+                  }
+                }
+              }
+
+              // Fallback al Store de Puppeteer si todo lo anterior falla
+              if (!numeroRemitente && this.client.pupPage) {
+                const chatId = fromMsg;
+                const resultStore = await this.client.pupPage.evaluate((cid) => {
+                  try {
+                    const chat = window.Store.Chat.get(cid);
+                    if (chat && chat.contact) {
+                      return chat.contact.id.user || chat.contact.number;
+                    }
+                    return null;
+                  } catch (e) { return null; }
+                }, chatId);
+                if (resultStore && resultStore.length <= 15) {
+                  numeroRemitente = resultStore;
+                  debugLog(`✅ [WhatsApp] Número desde Store(Puppeteer): ${numeroRemitente}`);
+                }
+              }
+            } catch (lidError) {
+              debugLog(`⚠️ [WhatsApp] Error resolviendo LID: ${lidError.message}`);
+            }
+          }
+
+          // Método 1: Intentar obtener desde el chat (más confiable)
+          try {
+            const chat = await message.getChat();
+            if (chat) {
+                debugLog(`🔍 [WhatsApp] Chat obtenido (isGroup=${!!chat.isGroup})`);
+
+              // Si no es grupo, intentar obtener el número del contacto
+              if (!chat.isGroup) {
+                // CRÍTICO: Intentar desde contactId primero
+                if (chat.contactId) {
+                  let contactId = null;
+                  if (typeof chat.contactId === 'object') {
+                    if (chat.contactId.user) {
+                      contactId = chat.contactId.user;
+                    } else if (chat.contactId._serialized) {
+                      contactId = chat.contactId._serialized.split('@')[0];
+                    }
+                  } else if (typeof chat.contactId === 'string') {
+                    contactId = chat.contactId.split('@')[0];
+                  }
+
+                  if (contactId && contactId.length <= 12) {
+                    numeroRemitente = contactId;
+                    debugLog(`✅ [WhatsApp] Número desde chat.contactId: ${numeroRemitente}`);
+                  }
+                }
+
+                // Intentar desde el ID del chat (si no es un ID largo)
+                if (!numeroRemitente && chat.id) {
+                  let chatIdUser = null;
+                  if (chat.id.user && chat.id.user.length <= 12) {
+                    chatIdUser = chat.id.user;
+                  } else if (chat.id._serialized) {
+                    const serialized = chat.id._serialized.split('@')[0];
+                    if (serialized.length <= 12) {
+                      chatIdUser = serialized;
+                    }
+                  } else if (typeof chat.id === 'string') {
+                    const idStr = chat.id.split('@')[0];
+                    if (idStr.length <= 12) {
+                      chatIdUser = idStr;
+                    }
+                  }
+
+                  if (chatIdUser) {
+                    numeroRemitente = chatIdUser;
+                    debugLog(`✅ [WhatsApp] Número desde chat.id: ${numeroRemitente}`);
+                  }
+                }
+
+                // Intentar desde el nombre del chat (puede contener el número)
+                if (!numeroRemitente && chat.name) {
+                  const match = chat.name.match(/(\d{8,12})/);
+                  if (match && match[1].length <= 12) {
+                    numeroRemitente = match[1];
+                    debugLog(`✅ [WhatsApp] Número desde chat.name: ${numeroRemitente}`);
+                  }
+                }
+              }
+            }
+          } catch (chatError) {
+            debugLog(`⚠️ [WhatsApp] Error obteniendo chat: ${chatError.message}`);
+          }
+
+          // Método 2: Intentar obtener usando Puppeteer directamente desde el Store
+          // CRÍTICO: Buscar el número real usando el ID interno como referencia
+          // Necesitamos buscar en todos los chats para encontrar el que tiene el ID interno y extraer su número real
+          if (!numeroRemitente && this.client && this.client.pupPage) {
+            try {
+              const chatIdFromMessage = fromMsg.split('@')[0];
+              const fullFrom = fromMsg;
+              debugLog(`🔍 [WhatsApp] Resolviendo número via Store (Puppeteer) chatId=${chatIdFromMessage}`);
+
+              const numeroReal = await this.client.pupPage.evaluate((chatId, fullFromId) => {
+                try {
+                  if (window.Store && window.Store.Chat) {
+                    // Buscar el chat usando el ID interno completo o parcial
+                    let chat = null;
+
+                    // CRÍTICO: Buscar en todos los chats por el ID interno
+                    if (window.Store.Chat.models) {
+                      for (const c of window.Store.Chat.models) {
+                        if (c.id) {
+                          // Verificar si el ID interno coincide (puede estar en _serialized o en user)
+                          const idSerialized = c.id._serialized || '';
+                          const idUser = c.id.user || '';
+
+                          // Buscar coincidencia con el ID completo o parcial
+                          if (idSerialized.includes(chatId) || idSerialized.includes(fullFromId) ||
+                            idUser === chatId || idUser.includes(chatId)) {
+                            chat = c;
+                            console.log('Chat encontrado por ID interno:', {
+                              idSerialized: idSerialized,
+                              idUser: idUser,
+                              name: c.name || 'N/A'
+                            });
+                            break;
+                          }
+                        }
+                      }
+                    }
+
+                    // Método alternativo: Buscar usando get o find con el ID completo
+                    if (!chat && window.Store.Chat.get) {
+                      try {
+                        chat = window.Store.Chat.get(fullFromId);
+                        if (!chat) chat = window.Store.Chat.get(chatId);
+                      } catch (e) { }
+                    }
+                    if (!chat && window.Store.Chat.find) {
+                      try {
+                        chat = window.Store.Chat.find(fullFromId);
+                        if (!chat) chat = window.Store.Chat.find(chatId);
+                      } catch (e) { }
+                    }
+
+                    if (chat) {
+                      console.log('Chat encontrado en Store:', {
+                        id: chat.id ? (chat.id._serialized || chat.id.user || JSON.stringify(chat.id)) : 'N/A',
+                        name: chat.name || 'N/A',
+                        hasContact: !!chat.contact,
+                        contactId: chat.contactId ? (typeof chat.contactId === 'object' ? JSON.stringify(chat.contactId) : chat.contactId) : 'N/A'
+                      });
+
+                      // CRÍTICO: Intentar obtener el número del contacto
+                      if (chat.contact) {
+                        const contact = chat.contact;
+                        // El contacto puede tener el número en diferentes lugares
+                        if (contact.id && contact.id.user && contact.id.user.length <= 12 && !contact.id.user.startsWith('1')) {
+                          return contact.id.user;
+                        }
+                        if (contact.number && contact.number.length <= 12) {
+                          return contact.number;
+                        }
+                        // Intentar desde contact._serialized
+                        if (contact._serialized) {
+                          const contactNum = contact._serialized.split('@')[0];
+                          if (contactNum.length <= 12 && !contactNum.startsWith('1')) {
+                            return contactNum;
+                          }
+                        }
+                      }
+
+                      // Intentar desde contactId del chat
+                      if (chat.contactId) {
+                        let contactId = null;
+                        if (typeof chat.contactId === 'object') {
+                          if (chat.contactId.user && chat.contactId.user.length <= 12 && !chat.contactId.user.startsWith('1')) {
+                            contactId = chat.contactId.user;
+                          } else if (chat.contactId._serialized) {
+                            contactId = chat.contactId._serialized.split('@')[0];
+                            if (contactId.length > 12 || contactId.startsWith('1')) contactId = null;
+                          }
+                        } else if (typeof chat.contactId === 'string') {
+                          contactId = chat.contactId.split('@')[0];
+                          if (contactId.length > 12 || contactId.startsWith('1')) contactId = null;
+                        }
+                        if (contactId) {
+                          return contactId;
+                        }
+                      }
+
+                      // Intentar desde el ID del chat (solo si parece un número real, no un ID largo)
+                      if (chat.id) {
+                        if (chat.id.user && chat.id.user.length <= 12 && !chat.id.user.startsWith('1')) {
+                          // Números bolivianos no empiezan con 1, IDs internos sí
+                          return chat.id.user;
+                        }
+                        if (chat.id._serialized) {
+                          const idNum = chat.id._serialized.split('@')[0];
+                          if (idNum.length <= 12 && !idNum.startsWith('1')) {
+                            return idNum;
+                          }
+                        }
+                      }
+
+                      // Intentar desde el título formateado
+                      if (chat.formattedTitle) {
+                        const match = chat.formattedTitle.match(/(\d{8,12})/);
+                        if (match && match[1].length <= 12 && !match[1].startsWith('1')) {
+                          return match[1];
+                        }
+                      }
+
+                      // Intentar desde el nombre
+                      if (chat.name) {
+                        const match = chat.name.match(/(\d{8,12})/);
+                        if (match && match[1].length <= 12 && !match[1].startsWith('1')) {
+                          return match[1];
+                        }
+                      }
+                    } else {
+                      console.log('No se encontró chat en Store con ID:', chatId, 'o', fullFromId);
+                      // Intentar listar algunos chats para debug
+                      if (window.Store.Chat.models && window.Store.Chat.models.length > 0) {
+                        console.log('Primeros 5 chats disponibles:', window.Store.Chat.models.slice(0, 5).map(c => ({
+                          id: c.id ? (c.id._serialized || c.id.user) : 'N/A',
+                          name: c.name || 'N/A'
+                        })));
+                      }
+                    }
+                  }
+                  return null;
+                } catch (e) {
+                  console.error('Error en evaluación Puppeteer:', e);
+                  return null;
+                }
+              }, chatIdFromMessage, fullFrom);
+
+              if (numeroReal && numeroReal.length <= 12) {
+                numeroRemitente = numeroReal;
+                debugLog(`✅ [WhatsApp] Número via Store(Puppeteer): ${numeroRemitente}`);
+              } else {
+                debugLog(`⚠️ [WhatsApp] Store(Puppeteer) no devolvió número (res=${numeroReal})`);
+              }
+            } catch (puppeteerError) {
+              debugLog(`⚠️ [WhatsApp] Error con Puppeteer: ${puppeteerError.message}`);
+            }
+          }
+
+          // Método 3: Usar message.from o message.author como último recurso
+          if (!numeroRemitente) {
+            const authorFallback = toIdString(message.author);
+            if (authorFallback) {
+              numeroRemitente = authorFallback.split('@')[0];
+              debugLog(`📞 [WhatsApp] Fallback author: ${numeroRemitente}`);
+            } else if (fromMsg) {
+              numeroRemitente = fromMsg.split('@')[0];
+              debugLog(`📞 [WhatsApp] Fallback from: ${numeroRemitente}`);
+            }
+          }
+
+          // Si el número sigue siendo muy largo, es un ID interno
+          if (numeroRemitente && numeroRemitente.length > 12) {
+            debugLog(`❌ [WhatsApp] No se pudo resolver número real (ID interno): ${numeroRemitente}`);
+          }
+
+          debugLog(`📞 [WhatsApp] Remitente final: ${numeroRemitente} (len=${numeroRemitente?.length || 0})`);
+
           const numeroNormalizado = this.normalizarNumero(numeroRemitente);
-          
+          debugLog(`📞 [WhatsApp] Normalizado: ${numeroNormalizado}`);
+
           // Buscar información del remitente en la base de datos
           const infoRemitente = await this.buscarRemitenteEnBD(numeroNormalizado, pool);
+          debugLog(`🔎 [WhatsApp] Remitente en BD: ${infoRemitente ? 'sí' : 'no'}`);
 
           let textoMensaje = '';
 
           // Manejar diferentes tipos de mensajes
           if (message.type === 'chat') {
             textoMensaje = message.body?.trim() || '';
+            debugLog(`💬 [WhatsApp] Texto: "${textoMensaje.substring(0, 80)}${textoMensaje.length > 80 ? '...' : ''}"`);
           } else if (message.type === 'ptt' || message.type === 'audio') {
-            // Procesar mensaje de audio
-            try {
-              console.log(`🎤 Audio recibido de ${message.from.split('@')[0]}, tipo: ${message.type}, procesando...`);
-              
-              // Descargar el audio
-              const media = await message.downloadMedia();
-              
-              if (!media) {
-                console.error('❌ No se pudo descargar el audio');
-                await message.reply('❌ No pude procesar el audio. Por favor, intenta enviar tu consulta por texto.');
-                return;
-              }
+            await this.enviarMensajeSeguro(message, '⚠️ No procesamos mensajes de voz. Por favor, envíe su consulta por texto.');
+            return;
+          } else if (message.hasMedia) {
+            // Ya no procesamos comprobantes directamente desde WhatsApp.
+            // Redirigimos siempre al formulario público de envío de comprobantes.
+            const basePublicUrl =
+              process.env.PUBLIC_FRONTEND_URL ||
+              `http://${process.env.PUBLIC_HOST || '192.168.100.25'}:${process.env.PUBLIC_PORT || '5173'}`;
+            const enlace = `${basePublicUrl.replace(/\/$/, '')}/envio-comprobantes`;
 
-              console.log(`📦 Audio descargado - MIME type: ${media.mimetype}, tamaño: ${media.data ? media.data.length : 0} bytes`);
-
-              // Convertir audio a texto usando múltiples opciones gratuitas
-              textoMensaje = await this.convertirAudioATexto(media);
-              
-              if (!textoMensaje || textoMensaje.trim().length === 0) {
-                console.error('❌ No se pudo transcribir el audio - todas las opciones fallaron');
-                await message.reply('❌ No pude entender el audio. Por favor, intenta enviar tu consulta por texto o habla más claro.');
-                return;
-              }
-
-              console.log(`📝 Audio transcrito: ${textoMensaje.substring(0, 50)}${textoMensaje.length > 50 ? '...' : ''}`);
-              
-              // Responder confirmando que se recibió el audio
-              await message.reply(`✅ Audio recibido. Procesando: "${textoMensaje.substring(0, 100)}${textoMensaje.length > 100 ? '...' : ''}"`);
-              
-            } catch (error) {
-              console.error('Error procesando audio:', error);
-              await message.reply('❌ Hubo un error al procesar tu audio. Por favor, envía tu consulta por texto.');
-              return;
-            }
-          } else {
+            await this.enviarMensajeSeguro(
+              message,
+              '⚠️ Para procesar comprobantes ahora usamos un formulario web.\n\n' +
+              'Por favor cargue su comprobante en el siguiente enlace:\n\n' +
+              `${enlace}\n\n` +
+              'Complete los campos con sus datos correctos (especialmente su número de WhatsApp y CI).'
+            );
             return;
           }
 
           if (!textoMensaje || textoMensaje.length === 0) {
+            console.log('⚠️ Mensaje vacío, ignorando...');
+            return;
+          }
+
+          debugLog(`📝 [WhatsApp] Texto a procesar: "${textoMensaje.substring(0, 120)}${textoMensaje.length > 120 ? '...' : ''}"`);
+
+          // Detección de mensajes sobre envío de comprobantes para Caja
+          const textoLower = textoMensaje.toLowerCase().trim();
+          const esMensajeComprobante = (
+            textoLower.includes('comprobante') ||
+            textoLower.includes('recibo') ||
+            textoLower.includes('transferencia') ||
+            (textoLower.includes('pago') && (textoLower.includes('hijo') || textoLower.includes('hija')))
+          );
+
+          if (esMensajeComprobante && !message.hasMedia) {
+            const basePublicUrl =
+              process.env.PUBLIC_FRONTEND_URL ||
+              `http://${process.env.PUBLIC_HOST || '192.168.100.25'}:${process.env.PUBLIC_PORT || '5173'}`;
+            const enlace = `${basePublicUrl.replace(/\/$/, '')}/envio-comprobantes`;
+
+            await this.enviarMensajeSeguro(
+              message,
+              '✅ Entendí que quiere enviar un *comprobante de pago*.\n\n' +
+              'Por favor cargue su comprobante en el siguiente enlace:\n\n' +
+              `${enlace}\n\n` +
+              'Complete los campos con sus datos correctos (especialmente su número de WhatsApp y CI).\n' +
+              'Al enviarlo, la cajera lo revisará en el panel de Caja y en breve le confirmaremos su pago.'
+            );
             return;
           }
 
           // Mensaje de bienvenida - Solo si es un saludo simple sin pregunta adicional
-          const textoLower = textoMensaje.toLowerCase().trim();
-          
+
           // Palabras que indican que hay una pregunta/consulta después del saludo
           const palabrasConsulta = ['quiero', 'necesito', 'deseo', 'cuánto', 'cuanto', 'cuál', 'cual', 'qué', 'que', 'cuánta', 'cuanta', 'cuántos', 'cuantos', 'cuántas', 'cuantas', 'pagar', 'debo', 'tengo', 'saber', 'información', 'consultar', 'preguntar', 'mensualidad', 'cuota', 'deuda', 'pendiente', '?', '¿'];
-          
+
           // Verificar si tiene consulta (más estricto: debe estar después de "hola")
           const tieneConsulta = palabrasConsulta.some(palabra => {
             const indicePalabra = textoLower.indexOf(palabra);
@@ -224,25 +869,25 @@ class WhatsAppService {
             // La palabra de consulta debe estar después de "hola" o el mensaje debe tener más de 10 caracteres
             return indicePalabra !== -1 && (indicePalabra > indiceHola || textoLower.length > 10);
           });
-          
+
           // Es saludo simple solo si:
           // 1. Es exactamente un saludo (sin nada más)
           // 2. O empieza con "hola" pero NO tiene consulta Y es muy corto (menos de 10 caracteres)
           const esSaludoSimple = (
-            textoLower === 'hola' || 
-            textoLower === 'hi' || 
-            textoLower === 'buenos días' || 
-            textoLower === 'buenas tardes' || 
-            textoLower === 'buenas noches' || 
+            textoLower === 'hola' ||
+            textoLower === 'hi' ||
+            textoLower === 'buenos días' ||
+            textoLower === 'buenas tardes' ||
+            textoLower === 'buenas noches' ||
             textoLower === 'buen día' ||
             textoLower === 'hola!' ||
             textoLower === 'hola 👋' ||
             (textoLower.startsWith('hola') && textoLower.length <= 10 && !tieneConsulta)
           );
-          
+
           if (esSaludoSimple) {
             let saludo = '¡Hola! 👋';
-            
+
             // Personalizar saludo si se encontró información del remitente
             if (infoRemitente) {
               if (infoRemitente.nombre_padre) {
@@ -253,11 +898,11 @@ class WhatsAppService {
                 saludo = `¡Hola ${infoRemitente.nombre_autorizado}! 👋`;
               }
             }
-            
-            await message.reply(`${saludo} Le saluda el sistema de atención inteligente de la Unidad Educativa Sinai Montessori. Estoy aquí para ayudarle con:\n\n📋 Consultas sobre el reglamento de inscripción\n📊 Información sobre estudiantes y pagos\n📅 Fechas y requisitos\n\n¿En qué puedo ayudarle?`);
+
+            await this.enviarMensajeSeguro(message, `${saludo} Le saluda el sistema de atención inteligente de la Unidad Educativa Sinai Montessori. Estoy aquí para ayudarle con:\n\n📋 Consultas sobre el reglamento de inscripción\n📊 Información sobre estudiantes y pagos\n📅 Fechas y requisitos\n\n¿En qué puedo ayudarle?`);
             return;
           }
-          
+
           // Si contiene "hola" pero también tiene una pregunta, agregar saludo personalizado al inicio de la respuesta
           let saludoInicial = '';
           if (textoLower.includes('hola') && infoRemitente) {
@@ -275,53 +920,346 @@ class WhatsAppService {
             return;
           }
 
-          console.log(`📱 Mensaje recibido de ${numeroRemitente}${infoRemitente ? ` (${infoRemitente.nombre_padre || infoRemitente.nombre_madre || infoRemitente.nombre_autorizado || 'Registrado'})` : ' (No registrado)'}: ${textoMensaje.substring(0, 50)}${textoMensaje.length > 50 ? '...' : ''}`);
+          infoLog(`📱 [WhatsApp] Remitente ${numeroNormalizado || 'desconocido'}: ${textoMensaje.substring(0, 60)}${textoMensaje.length > 60 ? '...' : ''}`);
+
+          // Registrar consulta para evitar recordatorios inmediatos después de consultas
+          try {
+            const RecordatoriosProactivosService = require('./recordatoriosProactivosService');
+            const recordatoriosService = new RecordatoriosProactivosService();
+            recordatoriosService.registrarConsulta(numeroNormalizado);
+          } catch (error) {
+            // No fallar si no se puede registrar la consulta
+            console.warn('⚠️ No se pudo registrar consulta para recordatorios:', error.message);
+          }
 
           // Procesar con agente inteligente (pasar información del remitente si está disponible)
           try {
+            infoLog(`🤖 [Agente] Procesando mensaje`);
             const resultado = await ejecutarAgente(textoMensaje, pool, null, infoRemitente);
-            
+
+            if (!resultado || !resultado.respuesta) {
+              throw new Error('El agente no devolvió una respuesta válida');
+            }
+
             let respuesta = resultado.respuesta
               .replace(/\*\*(.*?)\*\*/g, '*$1*')
               .replace(/\n{3,}/g, '\n\n')
               .trim();
-            
+
             // Agregar saludo personalizado al inicio si hay uno y la respuesta no lo incluye
             if (saludoInicial && !respuesta.toLowerCase().includes('hola')) {
               respuesta = saludoInicial + respuesta;
             }
-            
+
             if (respuesta.length > 4000) {
               respuesta = respuesta.substring(0, 4000) + '\n\n... (mensaje truncado)';
             }
-            
-            await message.reply(respuesta);
-            console.log(`✅ Respuesta enviada a ${numeroRemitente}`);
+
+            debugLog(`📤 [WhatsApp] Enviando respuesta (${respuesta.length} chars)`);
+            await this.enviarMensajeSeguro(message, respuesta);
+            infoLog(`✅ [Agente] Respuesta enviada`);
           } catch (error) {
-            console.error('Error al procesar mensaje con agente:', error);
-            await message.reply('❌ Lo siento, hubo un error al procesar tu consulta. Por favor, intenta de nuevo.');
+            console.error('❌ Error al procesar mensaje con agente:', error);
+            try {
+              await this.enviarMensajeSeguro(message, '❌ Lo siento, hubo un error al procesar tu consulta. Por favor, intenta de nuevo.');
+            } catch (sendError) {
+              console.error('❌ Error crítico: No se pudo enviar ni siquiera el mensaje de error:', sendError);
+            }
           }
         } catch (error) {
-          console.error('Error en listener de mensajes WhatsApp:', error);
+          console.error('❌ Error en handler de mensajes WhatsApp:', error);
         }
-      });
+      };
 
-      await this.client.initialize();
-      
+      const procesarChatsUnread = async () => {
+        if (!this.client) return;
+        const cutoff = this.serverStartTime || 0;
+        try {
+          const chats = await this.client.getChats().catch(() => []);
+          const conUnread = (Array.isArray(chats) ? chats : []).filter((c) => c && c.unreadCount > 0);
+          if (conUnread.length === 0) return;
+          debugLog(`📬 [WhatsApp] Poll unread: ${conUnread.length} chat(s) con mensajes no leídos`);
+          for (const chat of conUnread) {
+            try {
+              const msgs = await chat.fetchMessages({ limit: 3 }).catch(() => []);
+              if (!Array.isArray(msgs) || msgs.length === 0) continue;
+              for (const msg of msgs) {
+                if (!msg || !msg.id || msg.fromMe) continue;
+                if (msg.timestamp != null && msg.timestamp * 1000 < cutoff) continue;
+                const from = typeof msg.from === 'string' ? msg.from : '';
+                if (from === 'status@broadcast' || (from && from.includes('@g.us'))) continue;
+                handlerMensaje(msg).catch((e) =>
+                  console.warn('⚠️ [WhatsApp] Error en poll unread:', e.message)
+                );
+              }
+            } catch (e) {
+              console.warn('⚠️ [WhatsApp] Error fetchMessages en poll:', e.message);
+            }
+          }
+        } catch (e) {
+          console.warn('⚠️ [WhatsApp] Error en procesarChatsUnread:', e.message);
+        }
+      };
+
+      const runUnreadPoll = async () => {
+        if (this._unreadPollDone || !this.client) return;
+        this._unreadPollDone = true;
+        try {
+          infoLog('📬 [WhatsApp] Ejecutando poll inicial de mensajes no leídos...');
+          await procesarChatsUnread();
+        } catch (e) {
+          this._unreadPollDone = false;
+          console.warn('⚠️ [WhatsApp] Error en runUnreadPoll:', e.message);
+        }
+      };
+
+      const startPeriodicUnreadPoll = () => {
+        if (this._unreadPollInterval) return;
+        this._unreadPollInterval = setInterval(() => {
+          procesarChatsUnread().catch((e) =>
+            console.warn('⚠️ [WhatsApp] Error en poll periódico unread:', e.message)
+          );
+        }, 10000);
+        infoLog('✅ [WhatsApp] Poll periódico unread cada 10s iniciado');
+      };
+
+      try {
+        // Registrar listeners ANTES de initialize() para evitar perder eventos.
+        this.client.on('message', handlerMensaje);
+        this.client.on('message_create', handlerMensaje);
+        // Fallback: mensajes que no emiten "message"/"message_create" (ej. primer mensaje de nuevo chat,
+        // mensajes sincronizados al conectar). Al cambiar unread, obtenemos últimos mensajes y procesamos.
+        this.client.on('unread_count', async (chat) => {
+          try {
+            if (!chat || !this.client) return;
+            const cutoff = this.serverStartTime || 0;
+            const msgs = await chat.fetchMessages({ limit: 5 }).catch(() => []);
+            if (!Array.isArray(msgs) || msgs.length === 0) return;
+            for (const msg of msgs) {
+              if (!msg || !msg.id || msg.fromMe) continue;
+              if (msg.timestamp != null && msg.timestamp * 1000 < cutoff) continue;
+              const fr = toIdString(msg.from) || (typeof msg.from === 'string' ? msg.from : '');
+              if (fr === 'status@broadcast' || (fr && fr.includes('@g.us'))) continue;
+              handlerMensaje(msg).catch((e) =>
+                console.warn('⚠️ [WhatsApp] Error procesando mensaje desde unread_count:', e.message)
+              );
+            }
+          } catch (e) {
+            console.warn('⚠️ [WhatsApp] Error en unread_count:', e.message);
+          }
+        });
+        infoLog('✅ [WhatsApp] Listeners de mensajes y unread_count registrados');
+
+        await this.client.initialize();
+        infoLog('✅ [WhatsApp] Cliente inicializado');
+
+        // Esperar un momento para ver si se genera el QR
+        await new Promise(resolve => setTimeout(resolve, 2000));
+
+        if (this.qrCode) {
+          infoLog('✅ [WhatsApp] QR disponible');
+        } else {
+          debugLog('ℹ️ [WhatsApp] No hay QR (probablemente ya está autenticado)');
+
+          // Intentar obtener el número de teléfono autenticado
+          try {
+            const state = await this.client.getState();
+            console.log(`📱 Estado de WhatsApp: ${state}`);
+
+            if (state === 'CONNECTED') {
+              // Obtener información del cliente
+              const info = await Promise.race([
+                this.client.info,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout obteniendo info')), 5000))
+              ]).catch(err => {
+                console.warn(`⚠️ No se pudo obtener info del cliente: ${err.message}`);
+                return null;
+              });
+
+              if (info) {
+                console.log('📱 Información del cliente autenticado:');
+                console.log(`   - wid: ${info.wid ? JSON.stringify(info.wid) : 'N/A'}`);
+
+                // Intentar extraer el número de diferentes formas
+                let numeroAutenticado = null;
+
+                if (info.wid) {
+                  if (info.wid.user) {
+                    numeroAutenticado = info.wid.user;
+                    console.log(`   - Número (wid.user): ${numeroAutenticado}`);
+                  } else if (info.wid._serialized) {
+                    numeroAutenticado = info.wid._serialized.split('@')[0];
+                    console.log(`   - Número (wid._serialized): ${numeroAutenticado}`);
+                  } else if (typeof info.wid === 'string') {
+                    numeroAutenticado = info.wid.split('@')[0];
+                    console.log(`   - Número (wid string): ${numeroAutenticado}`);
+                  }
+                }
+
+                if (info.pushname) {
+                  console.log(`   - Nombre: ${info.pushname}`);
+                }
+
+                if (numeroAutenticado) {
+                  const numeroNormalizado = this.normalizarNumero(numeroAutenticado);
+                  console.log(`✅ Número autenticado: ${numeroAutenticado} -> Normalizado: ${numeroNormalizado}`);
+                  this.phoneNumber = numeroAutenticado;
+                } else {
+                  console.warn(`⚠️ No se pudo extraer el número del cliente autenticado`);
+                  console.log(`   Info completa:`, JSON.stringify(info, null, 2));
+                }
+              } else {
+                console.warn(`⚠️ No se pudo obtener información del cliente`);
+              }
+
+              this.serverStartTime = Date.now();
+              console.log(
+                `✅ Servidor listo (sin QR) - Solo se responden mensajes que lleguen a partir de ahora`
+              );
+            }
+          } catch (phoneError) {
+            console.warn(`⚠️ Error al obtener número autenticado: ${phoneError.message}`);
+          }
+        }
+      } catch (initError) {
+        console.error('❌ Error durante initialize():', initError.message);
+        throw initError;
+      }
+      infoLog('✅ [WhatsApp] Cliente listo');
+
     } catch (error) {
       console.error('❌ Error al inicializar WhatsApp:', error.message);
-      
+      debugLog('Stack:', error.stack);
+
+      // Si es error de navegación o browser desconectado, podría ser un problema temporal
+      if (error.message && (
+        error.message.includes('browser has disconnected') ||
+        error.message.includes('Navigation failed') ||
+        error.message.includes('destroyed') ||
+        error.message.includes('context')
+      )) {
+        console.warn('⚠️ Error de navegador desconectado (probablemente temporal).');
+        console.warn('💡 Esto puede ocurrir si:');
+        console.warn('   1. El navegador se cerró antes de completar la inicialización');
+        console.warn('   2. Hay un problema con los permisos de archivos');
+        console.warn('   3. El sistema está bajo carga');
+        console.warn('💡 Intente reiniciar el backend si el problema persiste.');
+        console.warn('💡 También puede intentar eliminar la carpeta .wwebjs_auth y volver a autenticarse.');
+      }
+
       // Limpiar en caso de error
       this.client = null;
       this.isReady = false;
       this.qrCode = null;
       this.qrImage = null;
       this.phoneNumber = null;
-      
-      // No reintentar automáticamente para evitar loops
-      throw error;
+
+      // NO relanzar el error para que el servicio pueda continuar funcionando
+      // (otros servicios como el formulario web de comprobantes seguirán funcionando)
+      // throw error;
     } finally {
       this.initializing = false;
+    }
+  }
+
+  // Función auxiliar para enviar mensajes de forma segura, manejando errores de WhatsApp Web.js
+  async enviarMensajeSeguro(message, texto) {
+    let chatId = message.from;
+    if (typeof chatId !== 'string' && chatId != null) {
+      chatId = (chatId._serialized != null && String(chatId._serialized)) || (chatId.user != null && String(chatId.user)) || null;
+    }
+    if (!chatId) {
+      console.warn('⚠️ [enviarMensajeSeguro] No se pudo obtener chatId del mensaje');
+      return;
+    }
+    let mensajeEnviado = false;
+
+    // Asegurar parche antes de intentar enviar
+    await this.parchearSendSeen();
+
+    // Estrategia 1: Intentar con message.reply() primero
+    try {
+      await message.reply(texto);
+      mensajeEnviado = true;
+      console.log('✅ Mensaje enviado con message.reply()');
+      return; // Éxito
+    } catch (error) {
+      // Si el error NO es de markedUnread/sendSeen, relanzarlo
+      if (error.message && !error.message.includes('markedUnread') &&
+        !error.message.includes('sendSeen') &&
+        !error.message.includes('Cannot read properties of undefined') &&
+        !error.message.includes('reading \'markedUnread\'')) {
+        console.error('❌ Error diferente a markedUnread:', error.message);
+        throw error;
+      }
+      // Si es error de markedUnread, continuar con estrategia 2
+      console.warn('⚠️ Error de markedUnread con message.reply(), intentando método alternativo...');
+    }
+
+    // Estrategia 2: Enviar directamente con sendMessage (sin marcar como leído)
+    // Usar un wrapper para capturar el error de markedUnread pero asegurar que el mensaje se envíe
+    try {
+      console.log('📤 Enviando mensaje directamente con sendMessage...');
+
+      // Enviar el mensaje directamente
+      const sendPromise = this.client.sendMessage(chatId, texto);
+
+      // Usar Promise.race con timeout para evitar que se quede colgado
+      try {
+        await Promise.race([
+          sendPromise,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 20000))
+        ]);
+        mensajeEnviado = true;
+        console.log('✅ Mensaje enviado correctamente con sendMessage');
+        return;
+      } catch (raceError) {
+        // Si es timeout, relanzarlo
+        if (raceError.message.includes('Timeout')) {
+          console.error('❌ Timeout al enviar mensaje');
+          throw new Error('El envío del mensaje tardó demasiado. Por favor, intenta de nuevo.');
+        }
+
+        // Si es error de markedUnread, el mensaje probablemente SÍ se envió
+        // Verificar si el error viene del sendSeen interno
+        if (raceError.message && (
+          raceError.message.includes('markedUnread') ||
+          raceError.message.includes('sendSeen') ||
+          raceError.message.includes('Cannot read properties of undefined') ||
+          raceError.message.includes('reading \'markedUnread\'')
+        )) {
+          // El mensaje probablemente se envió, solo falló al marcar como leído
+          console.warn('⚠️ Error de markedUnread al enviar, pero el mensaje probablemente se envió');
+          mensajeEnviado = true;
+          return; // Considerar éxito parcial
+        }
+
+        // Otros errores se relanzan
+        throw raceError;
+      }
+
+    } catch (sendError) {
+      // Si el error es específicamente de markedUnread/sendSeen, verificar si el mensaje se envió
+      if (sendError.message && (
+        sendError.message.includes('markedUnread') ||
+        sendError.message.includes('sendSeen') ||
+        sendError.message.includes('Cannot read properties of undefined') ||
+        sendError.message.includes('reading \'markedUnread\'')
+      )) {
+        console.warn('⚠️ Error de markedUnread detectado, pero el mensaje probablemente se envió correctamente');
+        // No relanzar el error - asumir que el mensaje se envió
+        return;
+      }
+
+      // Si es timeout u otro error, relanzarlo
+      if (sendError.message.includes('Timeout')) {
+        console.error('❌ Timeout al enviar mensaje');
+        throw new Error('El envío del mensaje tardó demasiado. Por favor, intenta de nuevo.');
+      }
+
+      // Otros errores se relanzan
+      console.error('❌ Error al enviar mensaje:', sendError.message);
+      throw sendError;
     }
   }
 
@@ -342,7 +1280,7 @@ class WhatsAppService {
           // Si el estado es CONNECTED, está listo (incluso si info no está disponible)
           // Intentar obtener número en segundo plano si no lo tenemos
           if (!this.phoneNumber) {
-            this.obtenerNumeroTelefono().catch(() => {});
+            this.obtenerNumeroTelefono().catch(() => { });
           }
           return true;
         } else {
@@ -354,7 +1292,7 @@ class WhatsAppService {
         return false;
       }
     }
-    
+
     // Si no está marcado como listo pero hay cliente, verificar si realmente está conectado
     if (this.client && !this.isReady) {
       try {
@@ -364,10 +1302,10 @@ class WhatsAppService {
           this.isReady = true;
           this.qrCode = null;
           this.qrImage = null;
-          
+
           // Intentar obtener número en segundo plano
-          this.obtenerNumeroTelefono().catch(() => {});
-          
+          this.obtenerNumeroTelefono().catch(() => { });
+
           return true;
         }
       } catch (error) {
@@ -375,7 +1313,7 @@ class WhatsAppService {
         return false;
       }
     }
-    
+
     return this.isReady;
   }
 
@@ -389,12 +1327,12 @@ class WhatsAppService {
     for (let intento = 1; intento <= 15; intento++) {
       try {
         await new Promise(resolve => setTimeout(resolve, intento * 500)); // Esperar progresivamente más
-        
+
         const info = await Promise.race([
           this.client.info,
           new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 5000))
         ]);
-        
+
         if (info?.wid) {
           if (info.wid.user) {
             this.phoneNumber = info.wid.user;
@@ -408,10 +1346,107 @@ class WhatsAppService {
         }
       } catch (error) {
         // Continuar intentando
-        if (intento === 15) {
-          console.warn('⚠️ No se pudo obtener el número de teléfono después de múltiples intentos');
+      }
+    }
+  }
+
+  // Normalizar número de teléfono para WhatsApp (copiado de ocrComprobantesPublicRoutes)
+  normalizarNumero(numero) {
+    if (!numero) return null;
+    let normalizado = String(numero).replace(/\D/g, '');
+    if (normalizado.startsWith('591')) {
+      normalizado = normalizado.substring(3);
+    }
+    if (String(numero).startsWith('+591')) {
+      normalizado = String(numero).replace(/\+591/g, '').replace(/\D/g, '');
+    }
+    return normalizado;
+  }
+
+  // Enviar mensaje directamente a un número de teléfono (sin mensaje previo)
+  async enviarMensajeANumero(numero, texto) {
+    console.log(`🔍 [enviarMensajeANumero] Iniciando envío a número: ${numero}`);
+
+    if (!this.client) {
+      console.error('❌ [enviarMensajeANumero] Cliente de WhatsApp es null');
+      throw new Error('WhatsApp no está conectado (cliente es null)');
+    }
+
+    const isReady = await this.isClientReady();
+    console.log(`🔍 [enviarMensajeANumero] WhatsApp está listo: ${isReady}`);
+
+    if (!isReady) {
+      console.error('❌ [enviarMensajeANumero] WhatsApp no está listo (isReady = false)');
+      throw new Error('WhatsApp no está conectado (isReady = false)');
+    }
+
+    const numeroNormalizado = this.normalizarNumero(numero);
+    console.log(`🔍 [enviarMensajeANumero] Número normalizado: ${numeroNormalizado} (original: ${numero})`);
+
+    if (!numeroNormalizado || numeroNormalizado.length < 7) {
+      console.error(`❌ [enviarMensajeANumero] Número inválido: ${numeroNormalizado} (longitud: ${numeroNormalizado?.length || 0})`);
+      throw new Error(`Número de teléfono inválido: ${numero} -> ${numeroNormalizado}`);
+    }
+
+    try {
+      console.log(`🔍 [enviarMensajeANumero] Aplicando parche sendSeen...`);
+      await this.parchearSendSeen();
+
+      // Obtener el ID válido del número (necesario para evitar error "No LID for user")
+      // Formato: 591XXXXXXXXX (código de país + número)
+      const numeroConCodigoPais = numeroNormalizado.startsWith('591')
+        ? numeroNormalizado
+        : `591${numeroNormalizado}`;
+
+      console.log(`🔍 [enviarMensajeANumero] Obteniendo ID válido para número: ${numeroConCodigoPais}...`);
+
+      let chatId;
+      try {
+        // Intentar obtener el ID válido del número
+        const numberId = await this.client.getNumberId(numeroConCodigoPais);
+
+        if (numberId) {
+          chatId = numberId._serialized || numberId;
+          console.log(`✅ [enviarMensajeANumero] ID válido obtenido: ${chatId}`);
+        } else {
+          // Si no se puede obtener el ID, usar formato estándar
+          chatId = `${numeroConCodigoPais}@c.us`;
+          console.log(`⚠️ [enviarMensajeANumero] No se pudo obtener ID válido, usando formato estándar: ${chatId}`);
+        }
+      } catch (getIdError) {
+        // Si falla obtener el ID, intentar con formato estándar
+        console.warn(`⚠️ [enviarMensajeANumero] Error obteniendo ID válido: ${getIdError.message}, usando formato estándar`);
+        chatId = `${numeroConCodigoPais}@c.us`;
+      }
+
+      console.log(`🔍 [enviarMensajeANumero] Enviando mensaje a: ${chatId}...`);
+      const resultado = await this.client.sendMessage(chatId, texto);
+
+      console.log(`✅ [enviarMensajeANumero] Mensaje enviado exitosamente a ${numeroNormalizado} (${chatId})`);
+      console.log(`   Resultado:`, resultado ? 'OK' : 'Sin resultado');
+      return true;
+    } catch (error) {
+      console.error(`❌ [enviarMensajeANumero] Error enviando mensaje a ${numeroNormalizado}:`);
+      console.error(`   Mensaje de error: ${error.message}`);
+      console.error(`   Stack:`, error.stack);
+
+      // Si el error es "No LID for user", intentar con formato alternativo
+      if (error.message && error.message.includes('LID')) {
+        console.log(`🔄 [enviarMensajeANumero] Intentando método alternativo para número sin LID...`);
+        try {
+          // Intentar obtener el chat directamente
+          const chat = await this.client.getChatById(`${numeroNormalizado}@c.us`).catch(() => null);
+          if (chat) {
+            await chat.sendMessage(texto);
+            console.log(`✅ [enviarMensajeANumero] Mensaje enviado usando método alternativo`);
+            return true;
+          }
+        } catch (altError) {
+          console.error(`❌ [enviarMensajeANumero] Método alternativo también falló: ${altError.message}`);
         }
       }
+
+      throw error;
     }
   }
 
@@ -426,7 +1461,7 @@ class WhatsAppService {
               this.client.info,
               new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 3000))
             ]);
-            
+
             if (info?.wid?.user) {
               this.phoneNumber = info.wid.user;
             } else if (info?.wid?.toString) {
@@ -451,7 +1486,7 @@ class WhatsAppService {
     }
 
     const clientToDestroy = this.client;
-    
+
     try {
       // Resetear estado inmediatamente
       this.isReady = false;
@@ -482,377 +1517,45 @@ class WhatsAppService {
     }
   }
 
-  // Método para convertir audio a texto usando múltiples opciones gratuitas
-  async convertirAudioATexto(media) {
-    let audioPath = null;
-    try {
-      // Guardar el audio temporalmente
-      const tempDir = path.join(process.cwd(), 'temp');
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-      }
-
-      // Determinar extensión basada en el tipo MIME del audio
-      let extension = 'mp3';
-      if (media.mimetype) {
-        console.log(`📋 MIME type detectado: ${media.mimetype}`);
-        if (media.mimetype.includes('ogg') || media.mimetype.includes('opus')) {
-          extension = 'ogg';
-        } else if (media.mimetype.includes('wav')) {
-          extension = 'wav';
-        } else if (media.mimetype.includes('m4a')) {
-          extension = 'm4a';
-        } else if (media.mimetype.includes('mp3') || media.mimetype.includes('mpeg')) {
-          extension = 'mp3';
-        } else if (media.mimetype.includes('webm')) {
-          extension = 'webm';
-        }
-      }
-      
-      audioPath = path.join(tempDir, `audio_${Date.now()}.${extension}`);
-      console.log(`💾 Guardando audio temporal en: ${audioPath}`);
-      const buffer = Buffer.from(media.data, 'base64');
-      fs.writeFileSync(audioPath, buffer);
-      console.log(`✅ Audio guardado, tamaño: ${fs.statSync(audioPath).size} bytes`);
-
-      // OPCIÓN 1: Whisper Local (completamente gratis, sin límites, sin API keys)
-      // Usa @xenova/transformers que ya está instalado - procesa localmente en el servidor
-      try {
-        console.log('🎤 Intentando transcribir con Whisper local...');
-        const texto = await this.transcribirConWhisperLocal(audioPath);
-        if (texto && texto.trim().length > 0) {
-          console.log('✅ Whisper local transcribió exitosamente:', texto.substring(0, 50));
-          fs.unlinkSync(audioPath);
-          return texto.trim();
-        } else {
-          console.log('⚠️ Whisper local no devolvió texto válido');
-        }
-      } catch (whisperError) {
-        // Si falla Whisper local (puede ser lento la primera vez que descarga el modelo),
-        // intentar otras opciones más rápidas
-        console.log('⚠️ Whisper local falló, intentando otras opciones:', whisperError.message);
-      }
-
-      // OPCIÓN 2: Google Speech-to-Text (DESHABILITADO - tiene costo)
-      // Comentado porque el usuario no quiere usar servicios con costo
-      /*
-      try {
-        console.log('🎤 Intentando transcribir con Google Speech-to-Text...');
-        const texto = await this.transcribirConGoogleSpeech(audioPath);
-        if (texto && texto.trim().length > 0) {
-          console.log('✅ Google Speech-to-Text transcribió exitosamente:', texto.substring(0, 50));
-          fs.unlinkSync(audioPath);
-          return texto.trim();
-        } else {
-          console.log('⚠️ Google Speech-to-Text no devolvió texto válido');
-        }
-      } catch (googleError) {
-        // Si falla Google, intentar OpenAI como último recurso
-        console.log('⚠️ Google Speech-to-Text falló:', googleError.message);
-      }
-      */
-
-      // OPCIÓN 3: OpenAI Whisper API (solo si hay API key y las otras fallaron)
-      const openaiApiKey = process.env.OPENAI_API_KEY;
-      if (openaiApiKey) {
-        try {
-          console.log('🎤 Intentando transcribir con OpenAI Whisper...');
-          const formData = new FormData();
-          formData.append('file', fs.createReadStream(audioPath));
-          formData.append('model', 'whisper-1');
-          formData.append('language', 'es');
-
-          const response = await axios.post('https://api.openai.com/v1/audio/transcriptions', formData, {
-            headers: {
-              'Authorization': `Bearer ${openaiApiKey}`,
-              ...formData.getHeaders()
-            },
-            timeout: 30000
-          });
-
-          if (response.data && response.data.text) {
-            console.log('✅ OpenAI Whisper transcribió exitosamente:', response.data.text.substring(0, 50));
-            fs.unlinkSync(audioPath);
-            return response.data.text.trim();
-          }
-        } catch (openaiError) {
-          // OpenAI falló, continuar
-          console.log('⚠️ OpenAI Whisper falló:', openaiError.message);
-        }
-      } else {
-        console.log('ℹ️ OpenAI API key no configurada, saltando esta opción');
-      }
-
-      // Si todas las opciones fallaron
-      console.error('❌ Todas las opciones de transcripción fallaron');
-      if (audioPath && fs.existsSync(audioPath)) {
-        fs.unlinkSync(audioPath);
-      }
-      return null;
-    } catch (error) {
-      // Limpiar archivo temporal si existe
-      console.error('❌ Error general al convertir audio a texto:', error.message);
-      if (audioPath && fs.existsSync(audioPath)) {
-        try {
-          fs.unlinkSync(audioPath);
-        } catch (cleanError) {
-          // Ignorar errores de limpieza
-        }
-      }
-      
-      return null;
-    }
-  }
-
-  // Transcribir audio usando Whisper local (completamente gratis, sin límites)
-  async transcribirConWhisperLocal(audioPath) {
-    try {
-      console.log('📦 Verificando @xenova/transformers...');
-      // Verificar si @xenova/transformers está disponible
-      // Usar import() dinámico porque es un módulo ES
-      let pipeline;
-      try {
-        const transformers = await import('@xenova/transformers');
-        pipeline = transformers.pipeline;
-        console.log('✅ @xenova/transformers cargado correctamente');
-      } catch (e) {
-        console.error('❌ Error al cargar @xenova/transformers:', e.message);
-        throw new Error(`@xenova/transformers no está disponible: ${e.message}`);
-      }
-
-      // Usar modelo pequeño para velocidad (whisper-tiny es el más rápido)
-      // Opciones: 'whisper-tiny', 'whisper-small', 'whisper-base', 'whisper-medium'
-      const modelo = 'Xenova/whisper-tiny'; // Más rápido, suficiente para español
-      console.log(`📥 Cargando modelo ${modelo} (esto puede tardar la primera vez, ~75MB)...`);
-
-      // Cargar el modelo Whisper (se descarga automáticamente la primera vez, ~75MB)
-      const transcriber = await pipeline(
-        'automatic-speech-recognition',
-        modelo,
-        { 
-          device: 'cpu', // Usar CPU (también se puede usar 'cuda' si hay GPU)
-          chunk_length_s: 30, // Procesar en chunks de 30 segundos
-          stride_length_s: 5 // Overlap entre chunks para mejor precisión
-        }
-      );
-
-      console.log('✅ Modelo cargado, transcribiendo audio...');
-      
-      // Verificar que el archivo existe
-      if (!fs.existsSync(audioPath)) {
-        throw new Error(`El archivo de audio no existe: ${audioPath}`);
-      }
-
-      // Decodificar audio OGG Opus directamente usando prism-media (sin necesidad de ffmpeg)
-      console.log('📖 Leyendo y procesando archivo de audio...');
-      let float32Data;
-      
-      if (audioPath.endsWith('.ogg')) {
-        // Decodificar OGG Opus usando prism-media
-        console.log('🔄 Decodificando OGG Opus con prism-media...');
-        const prism = require('prism-media');
-        const { Readable } = require('stream');
-        
-        // Leer el archivo OGG
-        const audioBuffer = fs.readFileSync(audioPath);
-        const inputStream = Readable.from(audioBuffer);
-        
-        // Crear demuxer y decoder
-        const oggDemuxer = new prism.opus.OggDemuxer();
-        const opusDecoder = new prism.opus.Decoder({ 
-          rate: 16000,  // 16kHz para Whisper
-          channels: 1,  // Mono
-          frameSize: 960 
-        });
-        
-        // Recopilar todos los chunks de PCM
-        const pcmChunks = [];
-        
-        await new Promise((resolve, reject) => {
-          inputStream
-            .pipe(oggDemuxer)
-            .pipe(opusDecoder)
-            .on('data', (chunk) => {
-              pcmChunks.push(chunk);
-            })
-            .on('end', () => {
-              resolve();
-            })
-            .on('error', (err) => {
-              reject(err);
-            });
-        });
-        
-        // Combinar todos los chunks en un solo buffer
-        const totalLength = pcmChunks.reduce((sum, chunk) => sum + chunk.length, 0);
-        const pcmBuffer = Buffer.concat(pcmChunks, totalLength);
-        
-        // Convertir PCM 16-bit a Float32Array normalizado
-        const int16Data = new Int16Array(pcmBuffer.buffer, pcmBuffer.byteOffset, pcmBuffer.length / 2);
-        float32Data = new Float32Array(int16Data.length);
-        for (let i = 0; i < int16Data.length; i++) {
-          float32Data[i] = int16Data[i] / 32768.0; // Normalizar a -1.0 a 1.0
-        }
-        
-        console.log(`✅ Audio decodificado: 16000Hz, mono, ${float32Data.length} muestras`);
-      } else {
-        // Para otros formatos (WAV, MP3), leer directamente
-        const audioBuffer = fs.readFileSync(audioPath);
-        
-        // Procesar WAV manualmente (formato PCM 16-bit, mono, 16kHz)
-        // El WAV tiene un header de 44 bytes, luego los datos PCM
-        const dataOffset = 44; // Típico header WAV
-        const pcmData = audioBuffer.slice(dataOffset);
-        
-        // Convertir PCM 16-bit (Int16Array) a Float32Array normalizado (-1.0 a 1.0)
-        const int16Data = new Int16Array(pcmData.buffer, pcmData.byteOffset, pcmData.length / 2);
-        float32Data = new Float32Array(int16Data.length);
-        for (let i = 0; i < int16Data.length; i++) {
-          float32Data[i] = int16Data[i] / 32768.0; // Normalizar a -1.0 a 1.0
-        }
-      }
-      
-      console.log('✅ Audio procesado, transcribiendo...');
-
-      // Transcribir el audio pasando los datos directamente como Float32Array
-      const result = await transcriber(float32Data, {
-        language: 'es', // Código de idioma en formato ISO 639-1
-        task: 'transcribe',
-        return_timestamps: false // No necesitamos timestamps
-      });
-
-      console.log('📝 Resultado de transcripción recibido:', typeof result, result ? Object.keys(result) : 'null');
-
-      // El resultado puede ser un objeto con 'text' o directamente el texto
-      if (result) {
-        if (typeof result === 'string') {
-          console.log('✅ Transcripción exitosa (string):', result.substring(0, 50));
-          return result;
-        } else if (result.text) {
-          console.log('✅ Transcripción exitosa (text):', result.text.substring(0, 50));
-          return result.text;
-        } else if (result.chunks && result.chunks.length > 0) {
-          // Si viene en chunks, combinarlos
-          const textoCompleto = result.chunks.map(chunk => chunk.text).join(' ');
-          console.log('✅ Transcripción exitosa (chunks):', textoCompleto.substring(0, 50));
-          return textoCompleto;
-        } else {
-          console.warn('⚠️ Resultado inesperado de Whisper:', JSON.stringify(result).substring(0, 200));
-        }
-      }
-
-      console.warn('⚠️ Whisper no devolvió resultado válido');
-      return null;
-    } catch (error) {
-      console.error('❌ Error en transcribirConWhisperLocal:', error.message);
-      console.error('Stack:', error.stack);
-      // Si hay error, relanzarlo para que se intente la siguiente opción
-      throw error;
-    }
-  }
-
-  // Transcribir audio usando Google Speech-to-Text (60 minutos/mes gratis)
-  async transcribirConGoogleSpeech(audioPath) {
-    try {
-      // Obtener la clave de Gemini (que también funciona para Speech-to-Text)
-      // Usar la misma lógica que agenteInteligente.js
-      let geminiKey = process.env.GEMINI_API_KEY;
-      
-      if (!geminiKey) {
-        // Intentar leer desde gemini.txt
-        try {
-          const rutaGemini = path.join(process.cwd(), 'gemini.txt');
-          if (fs.existsSync(rutaGemini)) {
-            const contenido = fs.readFileSync(rutaGemini, 'utf-8');
-            const lineas = contenido.split('\n');
-            for (const linea of lineas) {
-              if (linea.includes('AIza') && linea.length > 20) {
-                const clave = linea.trim();
-                if (clave.startsWith('AIza')) {
-                  geminiKey = clave;
-                  break;
-                }
-              }
-            }
-          }
-        } catch (e) {
-          // Continuar con fallback
-        }
-      }
-      
-      // Fallback a clave hardcodeada si no se encontró
-      if (!geminiKey) {
-        geminiKey = 'AIzaSyAnF0maIGZF2R4ZVQ-lGlYKIRbhXVsdUt0';
-      }
-
-      if (!geminiKey) {
-        throw new Error('No hay clave de Google API disponible');
-      }
-      
-      console.log('🔑 Clave de Google API encontrada:', geminiKey.substring(0, 10) + '...');
-
-      // Leer el archivo de audio
-      const audioBuffer = fs.readFileSync(audioPath);
-      const audioBase64 = audioBuffer.toString('base64');
-
-      // Determinar el formato del audio
-      const esOgg = audioPath.endsWith('.ogg');
-      const encoding = esOgg ? 'OGG_OPUS' : 'MP3';
-      const sampleRate = esOgg ? 16000 : 16000; // OGG Opus generalmente es 16kHz
-
-      // Usar Google Speech-to-Text API
-      const response = await axios.post(
-        `https://speech.googleapis.com/v1/speech:recognize?key=${geminiKey}`,
-        {
-          config: {
-            encoding: encoding,
-            sampleRateHertz: sampleRate,
-            languageCode: 'es-BO', // Español de Bolivia
-            alternativeLanguageCodes: ['es-ES', 'es-MX', 'es'],
-            enableAutomaticPunctuation: true,
-            model: 'latest_long' // Mejor para audios largos
-          },
-          audio: {
-            content: audioBase64
-          }
-        },
-        {
-          timeout: 60000 // 60 segundos para audios más largos
-        }
-      );
-
-      if (response.data && response.data.results && response.data.results.length > 0) {
-        // Combinar todas las alternativas si hay múltiples resultados
-        let transcription = '';
-        response.data.results.forEach(result => {
-          if (result.alternatives && result.alternatives.length > 0) {
-            transcription += result.alternatives[0].transcript + ' ';
-          }
-        });
-        return transcription.trim();
-      }
-
-      return null;
-    } catch (error) {
-      throw error;
-    }
-  }
-
   // Normalizar número de teléfono (eliminar espacios, guiones, etc.)
   normalizarNumero(numero) {
+    if (!numero) {
+      return '';
+    }
+
     // Eliminar todo excepto dígitos
-    let normalizado = numero.replace(/\D/g, '');
-    
-    // Si empieza con 591 (código de país de Bolivia), quitar el 591
-    if (normalizado.startsWith('591')) {
+    let normalizado = numero.toString().replace(/\D/g, '');
+
+    // CRÍTICO: WhatsApp puede enviar números en formato internacional largo
+    // Si el número tiene más de 10 dígitos, probablemente incluye código de país
+
+    // Si empieza con 591 (código de país de Bolivia) y tiene más de 8 dígitos, quitar el 591
+    if (normalizado.startsWith('591') && normalizado.length > 8) {
       normalizado = normalizado.substring(3);
     }
-    
-    // Si empieza con +591, quitar el +591
-    if (numero.startsWith('+591')) {
-      normalizado = numero.replace(/\+591/g, '').replace(/\D/g, '');
+
+    // Si empieza con 214 (posible prefijo de WhatsApp Web), quitar los primeros dígitos
+    // WhatsApp Web a veces envía números como 214014512648382 que incluyen prefijos
+    if (normalizado.startsWith('214') && normalizado.length > 10) {
+      // Intentar extraer el número real (últimos 8-10 dígitos)
+      // Los números bolivianos tienen 8 dígitos (ej: 62556840)
+      const ultimosDigitos = normalizado.substring(normalizado.length - 8);
+      if (ultimosDigitos.length === 8 && ultimosDigitos.startsWith('6') || ultimosDigitos.startsWith('7')) {
+        normalizado = ultimosDigitos;
+      }
     }
-    
+
+    // Si empieza con +591, quitar el +591
+    if (numero.toString().startsWith('+591')) {
+      normalizado = numero.toString().replace(/\+591/g, '').replace(/\D/g, '');
+    }
+
+    // Si después de todo el proceso el número tiene más de 8 dígitos y empieza con 591, quitar 591
+    if (normalizado.length > 8 && normalizado.startsWith('591')) {
+      normalizado = normalizado.substring(3);
+    }
+
+    debugLog(`🔧 [normalizarNumero] Original: ${numero} -> Normalizado: ${normalizado} (longitud: ${normalizado.length})`);
     return normalizado;
   }
 
@@ -860,10 +1563,19 @@ class WhatsAppService {
   async buscarRemitenteEnBD(numeroNormalizado, pool) {
     try {
       if (!pool || !numeroNormalizado || numeroNormalizado.length < 7) {
+        console.log(`⚠️ [buscarRemitenteEnBD] Parámetros inválidos - pool: ${!!pool}, numero: ${numeroNormalizado}, longitud: ${numeroNormalizado?.length || 0}`);
         return null;
       }
 
+      console.log(`🔍 [buscarRemitenteEnBD] Buscando remitente con número normalizado: ${numeroNormalizado}`);
+
+      // CRÍTICO: Normalizar también el número para la búsqueda, eliminando todos los caracteres no numéricos
+      // Esto asegura que la búsqueda funcione incluso si los números en la BD tienen diferentes formatos
+      const numeroParaBuscar = numeroNormalizado.replace(/\D/g, '');
+      console.log(`🔍 [buscarRemitenteEnBD] Número para búsqueda (solo dígitos): ${numeroParaBuscar}`);
+
       // Buscar en todos los campos de teléfono posibles
+      // CRÍTICO: Normalizar también los números de la BD para comparar
       const [resultados] = await pool.query(`
         SELECT 
           e.id,
@@ -876,32 +1588,100 @@ class WhatsAppService {
           e.nombre as nombre_estudiante,
           e.apellido_paterno,
           e.apellido_materno,
+          e.telefono_domicilio_padre,
+          e.telefono_oficina_padre,
+          e.telefono_domicilio_madre,
+          e.telefono_oficina_madre,
           CASE 
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_padre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? THEN 'padre_domicilio'
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_padre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? THEN 'padre_oficina'
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_madre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? THEN 'madre_domicilio'
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_madre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? THEN 'madre_oficina'
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado1, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? THEN 'autorizado1'
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado2, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? THEN 'autorizado2'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'padre_domicilio'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'padre_oficina'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'madre_domicilio'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'madre_oficina'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado1, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'autorizado1'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado2, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'autorizado2'
           END as tipo_telefono
         FROM estudiantes e
         WHERE 
-          REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_padre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?
-          OR REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_padre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?
-          OR REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_madre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?
-          OR REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_madre, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?
-          OR REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado1, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?
-          OR REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado2, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?
+          REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+          OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+          OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+          OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+          OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado1, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+          OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado2, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+        ORDER BY e.id ASC
         LIMIT 1
       `, [
-        `%${numeroNormalizado}%`, `%${numeroNormalizado}%`, `%${numeroNormalizado}%`, 
-        `%${numeroNormalizado}%`, `%${numeroNormalizado}%`, `%${numeroNormalizado}%`,
-        `%${numeroNormalizado}%`, `%${numeroNormalizado}%`, `%${numeroNormalizado}%`,
-        `%${numeroNormalizado}%`, `%${numeroNormalizado}%`, `%${numeroNormalizado}%`
+        `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`,
+        `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`,
+        `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`,
+        `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`, `%${numeroParaBuscar}%`
       ]);
 
+      console.log(`🔍 [buscarRemitenteEnBD] Resultados encontrados: ${resultados?.length || 0}`);
+
+      // Si no se encontraron resultados, intentar búsqueda más flexible
+      if ((!resultados || resultados.length === 0) && numeroParaBuscar.length >= 8) {
+        // Intentar buscar solo con los últimos 8 dígitos (formato típico de números bolivianos)
+        const ultimos8Digitos = numeroParaBuscar.substring(numeroParaBuscar.length - 8);
+        console.log(`🔍 [buscarRemitenteEnBD] Intentando búsqueda alternativa con últimos 8 dígitos: ${ultimos8Digitos}`);
+
+        const [resultadosAlt] = await pool.query(`
+          SELECT 
+            e.id,
+            e.nombre_padre,
+            e.apellido_padre,
+            e.nombre_madre,
+            e.apellido_madre,
+            e.nombre_autorizado1,
+            e.nombre_autorizado2,
+            e.nombre as nombre_estudiante,
+            e.apellido_paterno,
+            e.apellido_materno,
+            e.telefono_domicilio_padre,
+            e.telefono_oficina_padre,
+            e.telefono_domicilio_madre,
+            e.telefono_oficina_madre,
+            CASE 
+              WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'padre_domicilio'
+              WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'padre_oficina'
+              WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'madre_domicilio'
+              WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'madre_oficina'
+              WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado1, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'autorizado1'
+              WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado2, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ? THEN 'autorizado2'
+            END as tipo_telefono
+          FROM estudiantes e
+          WHERE 
+            REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+            OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_padre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+            OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_domicilio_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+            OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_oficina_madre, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+            OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado1, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+            OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(e.telefono_autorizado2, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?
+          ORDER BY e.id ASC
+          LIMIT 1
+        `, [
+          `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`,
+          `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`,
+          `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`,
+          `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`, `%${ultimos8Digitos}%`
+        ]);
+
+        if (resultadosAlt && resultadosAlt.length > 0) {
+          console.log(`✅ [buscarRemitenteEnBD] Remitente encontrado con búsqueda alternativa (últimos 8 dígitos)`);
+          resultados = resultadosAlt;
+        }
+      }
+
       if (resultados && resultados.length > 0) {
+        // CRÍTICO: Devolver solo el primer estudiante para evitar confusión
+        // Si un padre tiene múltiples hijos, usaremos solo el primero
         const resultado = resultados[0];
+        console.log(`✅ [buscarRemitenteEnBD] Remitente encontrado:`);
+        console.log(`   - Nombre: ${resultado.nombre_padre || resultado.nombre_madre || resultado.nombre_autorizado1 || 'N/A'}`);
+        console.log(`   - Estudiante: ${resultado.nombre_estudiante} ${resultado.apellido_paterno || ''}`);
+        console.log(`   - Tipo teléfono: ${resultado.tipo_telefono}`);
+        console.log(`   - Total estudiantes relacionados: ${resultados.length}`);
+
         return {
           id_estudiante: resultado.id,
           nombre_padre: resultado.nombre_padre,
@@ -916,9 +1696,18 @@ class WhatsAppService {
         };
       }
 
+      console.log(`⚠️ [buscarRemitenteEnBD] No se encontró remitente en BD para número: ${numeroNormalizado} (búsqueda: ${numeroParaBuscar})`);
+      console.log(`💡 [buscarRemitenteEnBD] Verificar que el número esté registrado en los campos:`);
+      console.log(`   - telefono_domicilio_padre`);
+      console.log(`   - telefono_oficina_padre`);
+      console.log(`   - telefono_domicilio_madre`);
+      console.log(`   - telefono_oficina_madre`);
+      console.log(`   - telefono_autorizado1`);
+      console.log(`   - telefono_autorizado2`);
       return null;
     } catch (error) {
-      console.error('Error al buscar remitente en BD:', error.message);
+      console.error('❌ [buscarRemitenteEnBD] Error al buscar remitente en BD:', error.message);
+      console.error('Stack:', error.stack);
       return null;
     }
   }

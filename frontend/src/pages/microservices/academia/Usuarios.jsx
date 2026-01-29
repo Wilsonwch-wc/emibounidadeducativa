@@ -414,13 +414,16 @@ function Usuarios() {
                   <li>✅ <strong>Usuarios</strong> (tabla usuarios)</li>
                   <li>✅ <strong>Roles</strong> (tabla roles)</li>
                   <li>✅ <strong>Estados de Estudiante</strong> (tabla estados_estudiante)</li>
+                  <li>✅ <strong>Bloque</strong> (tabla bloque)</li>
+                  <li>✅ <strong>Nivel</strong> (tabla nivel)</li>
+                  <li>✅ <strong>Curso</strong> (tabla curso)</li>
+                  <li>✅ <strong>Becas</strong> (tabla becas)</li>
                 </ul>
                 <p className="mb-2"><strong>Se eliminarán:</strong></p>
                 <ul className="mb-3 small">
                   <li>Estudiantes, Inscripciones, Compromisos Económicos</li>
                   <li>Pagos (mensuales y realizados), Ingresos</li>
                   <li>Servicios (disponibles y adquiridos por estudiantes)</li>
-                  <li>Becas, Bloques, Niveles, Cursos</li>
                   <li>Consultas de comprobantes</li>
                   <li><strong>Datos del Agente Inteligente:</strong> Sesiones y mensajes de conversación (para pruebas desde cero)</li>
                 </ul>
@@ -446,7 +449,7 @@ function Usuarios() {
                       if (!resp.ok || !data.ok) {
                         showError('Error al limpiar datos', data.message || 'Operación fallida');
                       } else {
-                        showSuccess('Limpieza completada', 'Se eliminaron los datos (excepto usuarios, roles y estados de estudiante).');
+                        showSuccess('Limpieza completada', 'Se eliminaron los datos (excepto usuarios, roles, estados de estudiante, bloque, nivel, curso y becas).');
                       }
                       setShowWipeModal(false);
                     } catch (e) {

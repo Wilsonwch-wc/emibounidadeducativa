@@ -6,12 +6,14 @@ const router = express.Router();
 const { authMiddleware } = require('../../middleware/auth');
 const NotificacionesService = require('./notificacionesService');
 const NotificacionesJob = require('./notificacionesJob');
+const RecordatoriosProactivosJob = require('./recordatoriosProactivosJob');
 const { obtenerInstancia } = require('./whatsappServiceSingleton');
 const pool = require('./config');
 
 // Instancias globales
 let notificacionesService = null;
 let notificacionesJob = null;
+let recordatoriosProactivosJob = null;
 
 // Obtener instancia única de WhatsApp
 const whatsappService = obtenerInstancia();
@@ -28,10 +30,17 @@ function inicializarServicios() {
     notificacionesJob.iniciar(6);
     // Log silenciado
   }
+
+  // Inicializar job de recordatorios proactivos (mejora del agente inteligente)
+  if (!recordatoriosProactivosJob) {
+    recordatoriosProactivosJob = new RecordatoriosProactivosJob();
+    // Iniciar job automático (ejecuta una vez al día a las 8:00 AM)
+    recordatoriosProactivosJob.iniciar(24);
+  }
 }
 
-// Inicializar al cargar el módulo
-inicializarServicios();
+// La inicialización se realiza ahora desde index.js para evitar duplicidad
+// inicializarServicios();
 
 // Middleware para verificar permisos (solo Administrador y Director)
 const verificarPermisosNotificaciones = (req, res, next) => {
@@ -136,7 +145,7 @@ router.post('/procesar-comando', authMiddleware, verificarPermisosNotificaciones
     // Por ahora, usar el comando directamente como mensaje
     // (en el futuro se puede mejorar con procesamiento de lenguaje natural)
     let mensaje = comando;
-    
+
     // Intentar extraer fecha si está en el comando
     const fechaMatch = comando.match(/(\d{2}\/\d{2}\/\d{4})/);
     if (fechaMatch && !fecha) {
@@ -189,19 +198,19 @@ router.get('/notificaciones-programadas', authMiddleware, async (req, res) => {
     // Días de anticipación configurados en el sistema (según notificacionesService.js)
     const diasAnticipacionSistema = 2;
     const { dias_anticipacion_vista = 30 } = req.query; // Por defecto mostrar próximos 30 días en la vista
-    
+
     // Calcular fechas
     const fechaHoy = new Date();
     fechaHoy.setHours(0, 0, 0, 0);
     const fechaLimiteVista = new Date();
     fechaLimiteVista.setDate(fechaLimiteVista.getDate() + parseInt(dias_anticipacion_vista));
     fechaLimiteVista.setHours(23, 59, 59, 999);
-    
+
     const fechaHoyStr = fechaHoy.toISOString().split('T')[0];
     const fechaLimiteVistaStr = fechaLimiteVista.toISOString().split('T')[0];
-    
+
     // Obtener TODAS las cuotas pendientes o parciales que vencen en el futuro
-    // El sistema revisa automáticamente la base de datos de pagos_mensuales
+    // ✅ ACTUALIZADO: Obtener teléfonos de contacto_aviso
     const [cuotas] = await pool.query(`
       SELECT 
         pm.id,
@@ -216,11 +225,9 @@ router.get('/notificaciones-programadas', authMiddleware, async (req, res) => {
         e.nombre as nombre_estudiante,
         e.apellido_paterno,
         e.apellido_materno,
-        e.telefono_domicilio_padre,
-        e.nombre_padre,
-        e.apellido_padre,
-        e.nombre_madre,
-        e.apellido_madre,
+        ca.telefono,
+        ca.nombre_contacto as tutor_nombre,
+        ca.tipo_contacto,
         i.nivel_id,
         i.curso_id,
         i.bloque_id,
@@ -234,67 +241,32 @@ router.get('/notificaciones-programadas', authMiddleware, async (req, res) => {
       LEFT JOIN nivel n ON i.nivel_id = n.id
       LEFT JOIN curso c ON i.curso_id = c.id
       LEFT JOIN bloque b ON i.bloque_id = b.id
+      LEFT JOIN contacto_aviso ca ON e.id = ca.estudiante_id AND ca.activo = TRUE
       WHERE pm.estado IN ('pendiente', 'parcial')
         AND pm.fecha_vencimiento >= CURDATE()
         AND pm.fecha_vencimiento <= ?
         AND ce.estado_compromiso = 'activo'
       ORDER BY pm.fecha_vencimiento ASC, e.apellido_paterno ASC, e.nombre ASC
     `, [fechaLimiteVistaStr]);
-    
-    // Obtener teléfonos de madres para estudiantes que no tienen teléfono del padre
-    const estudiantesSinTelefonoPadre = cuotas
-      .filter(c => !c.telefono_domicilio_padre && c.nombre_madre)
-      .map(c => c.id_estudiante);
-    
-    const telefonosMadres = {};
-    if (estudiantesSinTelefonoPadre.length > 0) {
-      const [madresData] = await pool.query(`
-        SELECT id, telefono_domicilio_madre 
-        FROM estudiantes 
-        WHERE id IN (${estudiantesSinTelefonoPadre.map(() => '?').join(',')})
-      `, estudiantesSinTelefonoPadre);
-      
-      madresData.forEach(m => {
-        telefonosMadres[m.id] = m.telefono_domicilio_madre;
-      });
-    }
-    
-    // Procesar cuotas y calcular cuándo se enviará cada notificación
+
+    // Procesar cuotas y agrupar por notificaciones reales (una por contacto verificado)
     const notificacionesProgramadas = cuotas.map(cuota => {
       const fechaVencimiento = new Date(cuota.fecha_vencimiento);
       fechaVencimiento.setHours(0, 0, 0, 0);
-      
-      // Calcular días hasta vencimiento
+
       const diasRestantes = Math.ceil((fechaVencimiento - fechaHoy) / (1000 * 60 * 60 * 24));
-      
-      // Calcular cuándo se enviará la notificación (fecha de vencimiento - días de anticipación)
       const fechaNotificacion = new Date(fechaVencimiento);
       fechaNotificacion.setDate(fechaNotificacion.getDate() - diasAnticipacionSistema);
       const diasHastaNotificacion = Math.ceil((fechaNotificacion - fechaHoy) / (1000 * 60 * 60 * 24));
-      
-      // Determinar tutor principal (prioridad: padre domicilio > madre domicilio)
-      let tutor = 'Sin tutor registrado';
-      let telefonoTutor = null;
-      let nombreTutor = '';
-      
-      if (cuota.telefono_domicilio_padre) {
-        nombreTutor = `${cuota.nombre_padre || ''} ${cuota.apellido_padre || ''}`.trim();
-        tutor = nombreTutor ? `Sr. ${nombreTutor}` : 'Padre/Tutor';
-        telefonoTutor = cuota.telefono_domicilio_padre;
-      } else if (cuota.nombre_madre) {
-        nombreTutor = `${cuota.nombre_madre || ''} ${cuota.apellido_madre || ''}`.trim();
-        tutor = nombreTutor ? `Sra. ${nombreTutor}` : 'Madre/Tutora';
-        telefonoTutor = telefonosMadres[cuota.id_estudiante] || null;
-      }
-      
+
       const nombreEstudiante = `${cuota.nombre_estudiante} ${cuota.apellido_paterno || ''} ${cuota.apellido_materno || ''}`.trim();
-      
+
       return {
         id: cuota.id,
         estudiante: nombreEstudiante,
-        tutor: tutor,
-        nombre_tutor: nombreTutor,
-        telefono: telefonoTutor,
+        tutor: cuota.tutor_nombre || 'Tutor registrado',
+        nombre_tutor: cuota.tutor_nombre,
+        telefono: cuota.telefono,
         mes: cuota.nombre_mes,
         monto_pendiente: parseFloat(cuota.monto_pendiente || cuota.monto_esperado),
         fecha_vencimiento: cuota.fecha_vencimiento,
@@ -304,10 +276,11 @@ router.get('/notificaciones-programadas', authMiddleware, async (req, res) => {
         nivel: cuota.nivel_nombre,
         curso: cuota.curso_nombre,
         bloque: cuota.bloque_nombre,
-        estado: cuota.estado
+        estado: cuota.estado,
+        tipo_contacto: cuota.tipo_contacto
       };
     });
-    
+
     // Agrupar por tutor para contar notificaciones
     const notificacionesPorTutor = {};
     notificacionesProgramadas.forEach(notif => {
@@ -323,7 +296,7 @@ router.get('/notificaciones-programadas', authMiddleware, async (req, res) => {
       notificacionesPorTutor[key].estudiantes.push(notif);
       notificacionesPorTutor[key].total_notificaciones++;
     });
-    
+
     res.json({
       ok: true,
       total_notificaciones: notificacionesProgramadas.length,

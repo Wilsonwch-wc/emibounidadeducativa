@@ -23,11 +23,11 @@ class AnalisisAutonomo {
   async detectarPagosAtrasados() {
     try {
       console.log('🔍 Iniciando detección de pagos atrasados...');
-      
+
       const hoy = new Date();
       const fechaHoy = hoy.toISOString().split('T')[0];
-      
-      // Obtener pagos vencidos agrupados por estudiante
+
+      // ✅ ACTUALIZADO: Obtener pagos vencidos con contacto verificado
       const [pagosVencidos] = await this.pool.query(`
         SELECT 
           e.id as estudiante_id,
@@ -35,10 +35,8 @@ class AnalisisAutonomo {
           e.apellido_paterno,
           e.apellido_materno,
           e.ci_estudiante,
-          e.telefono_domicilio_padre,
-          e.telefono_domicilio_madre,
-          e.nombre_padre,
-          e.nombre_madre,
+          ca.telefono,
+          ca.nombre_contacto as tutor_name,
           ce.id as compromiso_id,
           COUNT(pm.id) as total_pagos_vencidos,
           SUM(pm.monto_pendiente) as total_deuda,
@@ -48,11 +46,12 @@ class AnalisisAutonomo {
         FROM pagos_mensuales pm
         JOIN compromiso_economico ce ON pm.id_compromiso = ce.id
         JOIN estudiantes e ON ce.id_estudiante = e.id
+        INNER JOIN contacto_aviso ca ON e.id = ca.estudiante_id AND ca.activo = TRUE
         WHERE pm.estado IN ('pendiente', 'parcial')
           AND pm.fecha_vencimiento < ?
           AND ce.estado_compromiso = 'activo'
           AND e.estado_id = 1
-        GROUP BY e.id, ce.id
+        GROUP BY e.id, ce.id, ca.id
         ORDER BY dias_vencido DESC, total_deuda DESC
       `, [fechaHoy, fechaHoy]);
 
@@ -149,11 +148,11 @@ class AnalisisAutonomo {
         if (enviarNotificacion && await this.whatsappService?.isClientReady()) {
           try {
             await this.inicializarNotificaciones();
-            
-            const telefono = estudiante.telefono_domicilio_padre || estudiante.telefono_domicilio_madre;
+
+            const telefono = estudiante.telefono;
             if (telefono && this.whatsappService.client) {
               const mensajeWhatsApp = `🔔 *Recordatorio de Pago*\n\n` +
-                `Estimado/a ${estudiante.nombre_padre || estudiante.nombre_madre || 'tutor/a'},\n\n` +
+                `Estimado/a ${estudiante.tutor_name || 'tutor/a'},\n\n` +
                 `Le recordamos que ${nombreCompleto} tiene ${estudiante.total_pagos_vencidos} pago(s) vencido(s).\n\n` +
                 `💰 *Deuda total: Bs ${totalDeuda.toFixed(2)}*\n` +
                 `📅 Vencido hace: ${diasVencido} día(s)\n\n` +
@@ -161,7 +160,7 @@ class AnalisisAutonomo {
                 `Gracias por su atención.`;
 
               await this.whatsappService.client.sendMessage(telefono, mensajeWhatsApp);
-              
+
               // Registrar notificación enviada
               await this.pool.query(`
                 INSERT INTO notificaciones_enviadas (
@@ -310,7 +309,7 @@ class AnalisisAutonomo {
       const anioSiguiente = anioActual + 1;
       const diasRestantes = Math.ceil((new Date(anioSiguiente, 0, 1) - hoy) / (1000 * 60 * 60 * 24));
 
-      // Obtener estudiantes con inscripción activa este año pero sin inscripción para el siguiente
+      // ✅ ACTUALIZADO: Obtener estudiantes sin renovar con contacto verificado
       const [estudiantesSinRenovar] = await this.pool.query(`
         SELECT DISTINCT
           e.id as estudiante_id,
@@ -318,10 +317,8 @@ class AnalisisAutonomo {
           e.apellido_paterno,
           e.apellido_materno,
           e.ci_estudiante,
-          e.telefono_domicilio_padre,
-          e.telefono_domicilio_madre,
-          e.nombre_padre,
-          e.nombre_madre,
+          ca.telefono,
+          ca.nombre_contacto as tutor_name,
           i_actual.id as inscripcion_actual_id,
           i_actual.gestion_academica as gestion_actual,
           n.nombre as nivel_actual,
@@ -330,6 +327,7 @@ class AnalisisAutonomo {
         JOIN inscripciones i_actual ON e.id = i_actual.estudiante_id
         LEFT JOIN nivel n ON i_actual.nivel_id = n.id
         LEFT JOIN curso c ON i_actual.curso_id = c.id
+        INNER JOIN contacto_aviso ca ON e.id = ca.estudiante_id AND ca.activo = TRUE
         LEFT JOIN inscripciones i_siguiente ON e.id = i_siguiente.estudiante_id 
           AND i_siguiente.gestion_academica = ?
           AND i_siguiente.estado = 'activo'
@@ -347,7 +345,7 @@ class AnalisisAutonomo {
 
       for (const estudiante of estudiantesSinRenovar) {
         const nombreCompleto = `${estudiante.nombre} ${estudiante.apellido_paterno} ${estudiante.apellido_materno || ''}`.trim();
-        
+
         let tipoRecordatorio = '';
         let mensaje = '';
         let enviarNotificacion = false;
@@ -391,10 +389,10 @@ class AnalisisAutonomo {
           // Enviar notificación si corresponde
           if (enviarNotificacion && await this.whatsappService?.isClientReady()) {
             try {
-              const telefono = estudiante.telefono_domicilio_padre || estudiante.telefono_domicilio_madre;
+              const telefono = estudiante.telefono;
               if (telefono && this.whatsappService.client) {
                 const mensajeWhatsApp = `🔔 *Recordatorio de Renovación de Inscripción*\n\n` +
-                  `Estimado/a ${estudiante.nombre_padre || estudiante.nombre_madre || 'tutor/a'},\n\n` +
+                  `Estimado/a ${estudiante.tutor_name || 'tutor/a'},\n\n` +
                   `Le recordamos que ${nombreCompleto} aún no ha renovado su inscripción para el año ${anioSiguiente}.\n\n` +
                   `📅 *Faltan ${diasRestantes} días* para el inicio del nuevo año académico.\n\n` +
                   `Nivel actual: ${estudiante.nivel_actual || 'N/A'} - ${estudiante.curso_actual || 'N/A'}\n\n` +
@@ -402,7 +400,7 @@ class AnalisisAutonomo {
                   `Gracias por su atención.`;
 
                 await this.whatsappService.client.sendMessage(telefono, mensajeWhatsApp);
-                
+
                 await this.pool.query(`
                   INSERT INTO notificaciones_enviadas (
                     estudiante_id, tipo_notificacion, fecha_envio, estado, mensaje
@@ -878,7 +876,7 @@ class AnalisisAutonomo {
   // ===== EJECUTAR TODOS LOS ANÁLISIS =====
   async ejecutarTodosLosAnalisis() {
     console.log('🚀 Iniciando análisis autónomo completo...');
-    
+
     const resultados = {
       pagos_atrasados: null,
       sugerencias_becas: null,
@@ -890,21 +888,21 @@ class AnalisisAutonomo {
     try {
       // 1. Detección de pagos atrasados
       resultados.pagos_atrasados = await this.detectarPagosAtrasados();
-      
+
       // 2. Sugerencias de becas
       resultados.sugerencias_becas = await this.sugerirBecas();
-      
+
       // 4. Recordatorios de inscripción
       resultados.recordatorios_inscripcion = await this.recordatoriosInscripcion();
-      
+
       // 5. Análisis de deserción
       resultados.analisis_desercion = await this.analizarRiesgoDesercion();
-      
+
       // 6. Reporte diario
       resultados.reporte_diario = await this.generarReporteInteligente('diario');
 
       console.log('✅ Análisis autónomo completado');
-      
+
       return {
         ok: true,
         fecha_ejecucion: new Date().toISOString(),

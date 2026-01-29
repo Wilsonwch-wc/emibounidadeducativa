@@ -15,27 +15,27 @@ class NotificacionesService {
       console.log('⚠️ Número vacío o null');
       return null;
     }
-    
+
     // Convertir a string y eliminar espacios al inicio y final
     let normalizado = String(numero).trim();
-    
+
     if (normalizado.length === 0) {
       console.log('⚠️ Número solo contiene espacios');
       return null;
     }
-    
+
     // Eliminar espacios, guiones, paréntesis
     normalizado = normalizado.replace(/[\s\-\(\)]/g, '');
-    
+
     console.log(`📞 Normalizando número: "${numero}" -> "${normalizado}"`);
-    
+
     // Si empieza con 591 (código de país de Bolivia), mantenerlo
     if (normalizado.startsWith('591')) {
       const resultado = normalizado + '@c.us';
       console.log(`✅ Número normalizado (con código país): ${resultado}`);
       return resultado;
     }
-    
+
     // Si no empieza con código de país, asumir que es número local boliviano
     // Los números bolivianos tienen 8 dígitos (celular) o 7-8 dígitos (fijo)
     if (normalizado.length >= 7 && normalizado.length <= 9) {
@@ -43,131 +43,57 @@ class NotificacionesService {
       console.log(`✅ Número normalizado (sin código país): ${resultado}`);
       return resultado;
     }
-    
+
     console.log(`⚠️ Número no válido (longitud: ${normalizado.length}): ${normalizado}`);
     return null;
   }
 
-  // Obtener teléfonos de contacto de un estudiante (padre, madre, autorizados)
+  // ✅ ACTUALIZADO: Obtener teléfonos de contacto_aviso (números verificados)
   async obtenerTelefonosEstudiante(estudianteId) {
     try {
-      const [estudiantes] = await pool.query(`
+      // Consultar solo números verificados en contacto_aviso
+      const [contactos] = await pool.query(`
         SELECT 
-          telefono_domicilio_padre,
-          telefono_oficina_padre,
-          telefono_domicilio_madre,
-          telefono_oficina_madre,
-          telefono_autorizado1,
-          telefono_autorizado2,
-          nombre_padre,
-          apellido_padre,
-          nombre_madre,
-          apellido_madre,
-          nombre_autorizado1,
-          nombre_autorizado2,
-          nombre as nombre_estudiante,
-          apellido_paterno,
-          apellido_materno
-        FROM estudiantes
-        WHERE id = ?
+          ca.telefono,
+          ca.nombre_contacto,
+          ca.tipo_contacto,
+          e.nombre as nombre_estudiante,
+          e.apellido_paterno,
+          e.apellido_materno
+        FROM contacto_aviso ca
+        INNER JOIN estudiantes e ON ca.estudiante_id = e.id
+        WHERE ca.estudiante_id = ?
+          AND ca.activo = TRUE
+        ORDER BY 
+          CASE ca.tipo_contacto 
+            WHEN 'padre' THEN 1 
+            WHEN 'madre' THEN 2
+            WHEN 'padre_oficina' THEN 3
+            WHEN 'madre_oficina' THEN 4
+            ELSE 5
+          END
       `, [estudianteId]);
 
-      if (estudiantes.length === 0) {
+      if (contactos.length === 0) {
+        console.log(`⚠️ Estudiante ${estudianteId} no tiene contactos verificados en contacto_aviso`);
         return [];
       }
 
-      const estudiante = estudiantes[0];
-      const telefonos = [];
+      const estudiante = contactos[0];
+      const nombreEstudiante = `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim();
 
-      // PRIORIDAD: Agregar teléfono_domicilio_padre primero (como solicitó el usuario)
-      if (estudiante.telefono_domicilio_padre) {
-        const numero = this.normalizarNumeroParaWhatsApp(estudiante.telefono_domicilio_padre);
-        if (numero) {
-          telefonos.push({
-            numero: numero,
-            nombre: `Sr. ${estudiante.nombre_padre || ''} ${estudiante.apellido_padre || ''}`.trim() || 'Padre/Tutor',
-            tipo: 'padre_domicilio',
-            estudiante: `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim()
-          });
-          console.log(`✅ Teléfono domicilio padre agregado: ${numero} para estudiante ${estudianteId}`);
-        } else {
-          console.log(`⚠️ Teléfono domicilio padre no válido para estudiante ${estudianteId}: ${estudiante.telefono_domicilio_padre}`);
-        }
-      } else {
-        console.log(`⚠️ Estudiante ${estudianteId} no tiene telefono_domicilio_padre registrado`);
-      }
-      
-      // Agregar otros teléfonos del padre (opcional)
-      if (estudiante.telefono_oficina_padre) {
-        const numero = this.normalizarNumeroParaWhatsApp(estudiante.telefono_oficina_padre);
-        if (numero) {
-          telefonos.push({
-            numero: numero,
-            nombre: `Sr. ${estudiante.nombre_padre || ''} ${estudiante.apellido_padre || ''}`.trim() || 'Padre/Tutor',
-            tipo: 'padre_oficina',
-            estudiante: `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim()
-          });
-        }
-      }
-      if (estudiante.telefono_oficina_padre) {
-        const numero = this.normalizarNumeroParaWhatsApp(estudiante.telefono_oficina_padre);
-        if (numero) {
-          telefonos.push({
-            numero: numero,
-            nombre: `Sr. ${estudiante.nombre_padre || ''} ${estudiante.apellido_padre || ''}`.trim(),
-            tipo: 'padre_oficina',
-            estudiante: `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim()
-          });
-        }
-      }
+      // Transformar a formato esperado
+      const telefonos = contactos.map(contacto => {
+        const numero = this.normalizarNumeroParaWhatsApp(contacto.telefono);
+        if (!numero) return null;
 
-      // Agregar teléfonos de la madre
-      if (estudiante.telefono_domicilio_madre) {
-        const numero = this.normalizarNumeroParaWhatsApp(estudiante.telefono_domicilio_madre);
-        if (numero) {
-          telefonos.push({
-            numero: numero,
-            nombre: `Sra. ${estudiante.nombre_madre || ''} ${estudiante.apellido_madre || ''}`.trim(),
-            tipo: 'madre_domicilio',
-            estudiante: `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim()
-          });
-        }
-      }
-      if (estudiante.telefono_oficina_madre) {
-        const numero = this.normalizarNumeroParaWhatsApp(estudiante.telefono_oficina_madre);
-        if (numero) {
-          telefonos.push({
-            numero: numero,
-            nombre: `Sra. ${estudiante.nombre_madre || ''} ${estudiante.apellido_madre || ''}`.trim(),
-            tipo: 'madre_oficina',
-            estudiante: `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim()
-          });
-        }
-      }
-
-      // Agregar teléfonos de autorizados
-      if (estudiante.telefono_autorizado1) {
-        const numero = this.normalizarNumeroParaWhatsApp(estudiante.telefono_autorizado1);
-        if (numero) {
-          telefonos.push({
-            numero: numero,
-            nombre: estudiante.nombre_autorizado1 || 'Autorizado',
-            tipo: 'autorizado1',
-            estudiante: `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim()
-          });
-        }
-      }
-      if (estudiante.telefono_autorizado2) {
-        const numero = this.normalizarNumeroParaWhatsApp(estudiante.telefono_autorizado2);
-        if (numero) {
-          telefonos.push({
-            numero: numero,
-            nombre: estudiante.nombre_autorizado2 || 'Autorizado',
-            tipo: 'autorizado2',
-            estudiante: `${estudiante.nombre_estudiante} ${estudiante.apellido_paterno || ''}`.trim()
-          });
-        }
-      }
+        return {
+          numero: numero,
+          nombre: contacto.nombre_contacto || 'Tutor',
+          tipo: contacto.tipo_contacto,
+          estudiante: nombreEstudiante
+        };
+      }).filter(t => t !== null);
 
       // Eliminar duplicados (mismo número)
       const telefonosUnicos = [];
@@ -179,6 +105,7 @@ class NotificacionesService {
         }
       }
 
+      console.log(`✅ Encontrados ${telefonosUnicos.length} contacto(s) verificado(s) para estudiante ${estudianteId}`);
       return telefonosUnicos;
     } catch (error) {
       console.error('Error al obtener teléfonos del estudiante:', error);
@@ -244,7 +171,7 @@ class NotificacionesService {
       for (const cuota of cuotas) {
         try {
           const estudianteId = cuota.id_estudiante;
-          
+
           // Si ya notificamos a este estudiante en esta ejecución, saltar
           if (estudiantesNotificados.has(estudianteId)) {
             continue;
@@ -252,7 +179,7 @@ class NotificacionesService {
 
           // Obtener teléfonos del estudiante
           const telefonos = await this.obtenerTelefonosEstudiante(estudianteId);
-          
+
           if (telefonos.length === 0) {
             console.log(`⚠️ Estudiante ${cuota.nombre_estudiante} no tiene teléfonos registrados`);
             continue;
@@ -261,7 +188,7 @@ class NotificacionesService {
           // Preparar mensaje personalizado
           const fechaVencimiento = new Date(cuota.fecha_vencimiento);
           const diasRestantes = Math.ceil((fechaVencimiento - new Date()) / (1000 * 60 * 60 * 24));
-          
+
           let mensaje = '';
           if (diasRestantes === 0) {
             mensaje = `⏰ *Recordatorio de Pago*\n\n`;
@@ -273,7 +200,7 @@ class NotificacionesService {
 
           // Enviar a cada teléfono del estudiante
           for (const telefono of telefonos) {
-            const mensajePersonalizado = mensaje + 
+            const mensajePersonalizado = mensaje +
               `Buenos días ${telefono.nombre},\n\n` +
               `Le recordamos que la mensualidad de ${cuota.nombre_mes} de su hijo/a ${telefono.estudiante} ` +
               `vencerá ${diasRestantes === 0 ? 'hoy' : `en ${diasRestantes} día${diasRestantes > 1 ? 's' : ''}`} ` +
@@ -287,7 +214,7 @@ class NotificacionesService {
               await this.whatsappService.client.sendMessage(telefono.numero, mensajePersonalizado);
               enviadas++;
               console.log(`✅ Notificación enviada a ${telefono.nombre} (${telefono.numero})`);
-              
+
               // Pequeña pausa para evitar rate limiting
               await new Promise(resolve => setTimeout(resolve, 2000));
             } catch (error) {
@@ -330,52 +257,53 @@ class NotificacionesService {
       // para evitar enviar mensajes a estudiantes que no están inscritos este año
       const anioActual = new Date().getFullYear();
       const tieneFiltrosAcademicos = filtros.nivel_id || filtros.curso_id || filtros.bloque_id;
-      
-      // SIEMPRE buscar en inscripciones del año actual, incluso sin filtros académicos
+      const params = [];
+
       let query = `
         SELECT DISTINCT e.id
         FROM estudiantes e
-        INNER JOIN inscripciones i ON e.id = i.estudiante_id
-        WHERE e.telefono_domicilio_padre IS NOT NULL 
-          AND e.telefono_domicilio_padre != ''
-          AND TRIM(e.telefono_domicilio_padre) != ''
-          AND LENGTH(TRIM(e.telefono_domicilio_padre)) > 0
-          AND (
+        INNER JOIN contacto_aviso ca ON e.id = ca.estudiante_id AND ca.activo = TRUE
+      `;
+
+      if (tieneFiltrosAcademicos) {
+        const anioActual = new Date().getFullYear();
+        query += ` INNER JOIN inscripciones i ON e.id = i.estudiante_id `;
+        query += ` WHERE (
             (i.gestion_academica IS NOT NULL AND i.gestion_academica >= ?)
             OR (i.gestion_academica IS NULL AND YEAR(i.fecha_inscripcion) >= ?)
-          )
-      `;
-      const params = [anioActual, anioActual];
-      
-      // Agregar filtros académicos si existen
-      if (filtros.nivel_id) {
-        query += ` AND i.nivel_id = ?`;
-        params.push(filtros.nivel_id);
-      }
-      if (filtros.curso_id) {
-        query += ` AND i.curso_id = ?`;
-        params.push(filtros.curso_id);
-      }
-      if (filtros.bloque_id) {
-        query += ` AND i.bloque_id = ?`;
-        params.push(filtros.bloque_id);
+          ) `;
+        params.push(anioActual, anioActual);
+
+        if (filtros.nivel_id) {
+          query += ` AND i.nivel_id = ? `;
+          params.push(filtros.nivel_id);
+        }
+        if (filtros.curso_id) {
+          query += ` AND i.curso_id = ? `;
+          params.push(filtros.curso_id);
+        }
+        if (filtros.bloque_id) {
+          query += ` AND i.bloque_id = ? `;
+          params.push(filtros.bloque_id);
+        }
+      } else {
+        // Si no hay filtros académicos, permitir enviar a todos los registrados activos
+        query += ` WHERE e.estado_id = 1 `;
       }
 
       // Filtro por estudiante específico (siempre aplicable)
       if (filtros.estudiante_id) {
-        query += ` AND e.id = ?`;
+        query += ` AND e.id = ? `;
         params.push(filtros.estudiante_id);
       }
 
-      // Primero, verificar cuántos estudiantes tienen teléfono_domicilio_padre
+      // Primero, verificar cuántos estudiantes tienen contactos verificados
       const [testQuery] = await pool.query(`
-        SELECT COUNT(*) as total
-        FROM estudiantes
-        WHERE telefono_domicilio_padre IS NOT NULL 
-          AND telefono_domicilio_padre != ''
-          AND TRIM(telefono_domicilio_padre) != ''
+        SELECT COUNT(DISTINCT e.id) as total
+        FROM estudiantes e
+        INNER JOIN contacto_aviso ca ON e.id = ca.estudiante_id AND ca.activo = TRUE
       `);
-      console.log(`🔍 Total de estudiantes con telefono_domicilio_padre: ${testQuery[0]?.total || 0}`);
+      console.log(`🔍 Total de estudiantes con contactos verificados: ${testQuery[0]?.total || 0}`);
 
       let estudiantes;
       try {
@@ -390,29 +318,25 @@ class NotificacionesService {
       }
 
       console.log(`📤 Enviando notificación a ${estudiantes.length} estudiantes`);
-      
+
       if (estudiantes.length === 0) {
         console.warn('⚠️ No se encontraron estudiantes. Verificando posibles causas...');
         // Verificar si hay estudiantes sin filtros
         const [sinFiltros] = await pool.query(`
-          SELECT COUNT(*) as total
-          FROM estudiantes
-          WHERE telefono_domicilio_padre IS NOT NULL 
-            AND telefono_domicilio_padre != ''
-            AND TRIM(telefono_domicilio_padre) != ''
+          SELECT COUNT(DISTINCT e.id) as total
+          FROM estudiantes e
+          INNER JOIN contacto_aviso ca ON e.id = ca.estudiante_id AND ca.activo = TRUE
         `);
-        console.log(`📊 Estudiantes con teléfono (sin filtros): ${sinFiltros[0]?.total || 0}`);
-        
+        console.log(`📊 Estudiantes con contacto verificado (sin filtros): ${sinFiltros[0]?.total || 0}`);
+
         if (tieneFiltrosAcademicos) {
           const [conInscripciones] = await pool.query(`
             SELECT COUNT(DISTINCT e.id) as total
             FROM estudiantes e
             INNER JOIN inscripciones i ON e.id = i.estudiante_id
-            WHERE e.telefono_domicilio_padre IS NOT NULL 
-              AND e.telefono_domicilio_padre != ''
-              AND TRIM(e.telefono_domicilio_padre) != ''
+            INNER JOIN contacto_aviso ca ON e.id = ca.estudiante_id AND ca.activo = TRUE
           `);
-          console.log(`📊 Estudiantes con teléfono e inscripciones: ${conInscripciones[0]?.total || 0}`);
+          console.log(`📊 Estudiantes con contacto verificado e inscripciones: ${conInscripciones[0]?.total || 0}`);
         }
       }
 
@@ -444,15 +368,15 @@ class NotificacionesService {
 
             // Si el mensaje no tiene saludo personalizado, agregarlo
             let mensajeFinal = mensajePersonalizado;
-            if (!mensajePersonalizado.toLowerCase().includes('buenos días') && 
-                !mensajePersonalizado.toLowerCase().includes('buenas tardes') &&
-                !mensajePersonalizado.toLowerCase().includes('buenas noches')) {
+            if (!mensajePersonalizado.toLowerCase().includes('buenos días') &&
+              !mensajePersonalizado.toLowerCase().includes('buenas tardes') &&
+              !mensajePersonalizado.toLowerCase().includes('buenas noches')) {
               // Formato profesional del mensaje
               mensajeFinal = `Buenos días ${telefono.nombre},\n\nLe informamos que ${mensajePersonalizado.toLowerCase()}\n\nSaludos cordiales,\nUnidad Educativa`;
             } else {
               // Si ya tiene saludo, solo agregar despedida si no la tiene
-              if (!mensajePersonalizado.toLowerCase().includes('saludos') && 
-                  !mensajePersonalizado.toLowerCase().includes('unidad educativa')) {
+              if (!mensajePersonalizado.toLowerCase().includes('saludos') &&
+                !mensajePersonalizado.toLowerCase().includes('unidad educativa')) {
                 mensajeFinal = `${mensajePersonalizado}\n\nSaludos cordiales,\nUnidad Educativa`;
               }
             }
@@ -467,13 +391,13 @@ class NotificacionesService {
               telefonosEnviados.add(telefono.numero);
               enviadas++;
               console.log(`✅ Notificación enviada a ${telefono.nombre} (${telefono.numero})`);
-              
+
               // Pausa para evitar rate limiting
               await new Promise(resolve => setTimeout(resolve, 2000));
             } catch (error) {
               errores++;
               const errorMsg = error.message || 'Error desconocido';
-              
+
               // Clasificar errores
               if (errorMsg.includes('No LID for user') || errorMsg.includes('not registered')) {
                 console.warn(`⚠️ Número ${telefono.numero} no tiene WhatsApp o no está registrado`);

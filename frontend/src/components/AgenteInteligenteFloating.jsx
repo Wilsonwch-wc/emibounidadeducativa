@@ -1,6 +1,54 @@
 import React, { useState, useEffect, useRef } from 'react';
+import './AgenteInteligenteFloating.css';
 
 const STORAGE_KEY = 'ai_admin_chat_history';
+
+// Acciones rápidas según rol del usuario
+const getQuickActions = (userRole) => {
+  const commonActions = [
+    { icon: 'fa-question-circle', text: '¿Qué puedes hacer?', query: 'ayuda' },
+    { icon: 'fa-calendar', text: 'Inicio de clases', query: '¿Cuándo inician las clases?' },
+  ];
+
+  if (userRole === 'Administrador' || userRole === 'Director') {
+    return [
+      ...commonActions,
+      { icon: 'fa-users', text: 'Total estudiantes', query: '¿Cuántos estudiantes hay inscritos?' },
+      { icon: 'fa-exclamation-triangle', text: 'Estudiantes en mora', query: '¿Quiénes tienen deuda?' },
+      { icon: 'fa-chart-bar', text: 'Recaudación del mes', query: '¿Cuánto se ha recaudado este mes?' },
+    ];
+  } else if (userRole === 'Secretaria') {
+    return [
+      ...commonActions,
+      { icon: 'fa-users', text: 'Estudiantes inscritos', query: '¿Cuántos estudiantes hay?' },
+      { icon: 'fa-file-alt', text: 'Requisitos inscripción', query: '¿Cuáles son los requisitos para inscribir?' },
+    ];
+  } else if (userRole === 'Cajero') {
+    return [
+      ...commonActions,
+      { icon: 'fa-money-bill', text: 'Pagos pendientes', query: '¿Quiénes tienen pagos pendientes?' },
+      { icon: 'fa-receipt', text: 'Consultar por nombre', query: 'Quiero consultar pagos de un estudiante' },
+    ];
+  }
+
+  return commonActions;
+};
+
+// Formatear texto con markdown básico
+const formatMessage = (text) => {
+  if (!text) return '';
+
+  // Convertir **texto** a <strong>
+  let formatted = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+
+  // Convertir *texto* a bullet points si está al inicio de línea
+  formatted = formatted.replace(/^\* /gm, '• ');
+
+  // Convertir saltos de línea
+  formatted = formatted.replace(/\n/g, '<br/>');
+
+  return formatted;
+};
 
 function AgenteInteligenteFloating() {
   const [isOpen, setIsOpen] = useState(false);
@@ -8,10 +56,13 @@ function AgenteInteligenteFloating() {
   const [conversacion, setConversacion] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
+  const [userRole, setUserRole] = useState('');
   const chatContainerRef = useRef(null);
+  const inputRef = useRef(null);
 
-  // Cargar historial guardado al montar el componente
+  // Cargar historial y obtener rol del usuario
   useEffect(() => {
+    // Cargar historial
     const historialGuardado = localStorage.getItem(STORAGE_KEY);
     if (historialGuardado) {
       try {
@@ -22,40 +73,60 @@ function AgenteInteligenteFloating() {
         localStorage.removeItem(STORAGE_KEY);
       }
     }
+
+    // Obtener rol del usuario del token
+    try {
+      const token = localStorage.getItem('token');
+      if (token) {
+        const payload = JSON.parse(atob(token.split('.')[1]));
+        setUserRole(payload.rol || '');
+      }
+    } catch (e) {
+      console.error('Error al obtener rol:', e);
+    }
   }, []);
 
-  // Guardar historial en localStorage cada vez que cambie
+  // Guardar historial
   useEffect(() => {
     if (conversacion.length > 0) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(conversacion));
     }
   }, [conversacion]);
 
-  // Auto-scroll al final del chat cuando hay nuevos mensajes
+  // Auto-scroll
   useEffect(() => {
     if (chatContainerRef.current && isOpen) {
       chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
     }
   }, [conversacion, cargando, isOpen]);
 
-  // Función para limpiar el historial
+  // Focus en input al abrir
+  useEffect(() => {
+    if (isOpen && inputRef.current) {
+      setTimeout(() => inputRef.current.focus(), 100);
+    }
+  }, [isOpen]);
+
   const limpiarHistorial = () => {
-    if (window.confirm('¿Estás seguro de que quieres limpiar el historial de conversación?')) {
+    if (window.confirm('¿Limpiar el historial de conversación?')) {
       setConversacion([]);
       localStorage.removeItem(STORAGE_KEY);
     }
   };
 
-  const enviarMensaje = async (e) => {
-    e.preventDefault();
-    setError('');
+  const handleQuickAction = (query) => {
+    setMensaje(query);
+    // Auto-enviar
+    enviarMensajeDirecto(query);
+  };
 
-    const texto = mensaje.trim();
-    if (!texto) return;
+  const enviarMensajeDirecto = async (texto) => {
+    setError('');
+    if (!texto.trim()) return;
 
     const nuevoHistorial = [
       ...conversacion,
-      { autor: 'admin', texto, timestamp: new Date().toISOString() },
+      { autor: 'user', texto: texto.trim(), timestamp: new Date().toISOString() },
     ];
     setConversacion(nuevoHistorial);
     setMensaje('');
@@ -63,18 +134,19 @@ function AgenteInteligenteFloating() {
 
     try {
       const token = localStorage.getItem('token');
-      const baseUrl = `http://${window.location.hostname}:3001`;
+      // Usar variable de entorno o fallback
+      const baseUrl = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
       const resp = await fetch(`${baseUrl}/api/ai-admin/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ mensaje: texto }),
+        body: JSON.stringify({ mensaje: texto.trim() }),
       });
 
       if (!resp.ok) {
-        throw new Error('Error al comunicarse con el agente inteligente');
+        throw new Error('Error al comunicarse con el agente');
       }
 
       const data = await resp.json();
@@ -82,198 +154,160 @@ function AgenteInteligenteFloating() {
       setConversacion((prev) => [
         ...prev,
         {
-          autor: 'ia',
-          texto: data.respuesta || 'No se recibió respuesta del agente.',
+          autor: 'assistant',
+          texto: data.respuesta || 'Sin respuesta del agente.',
           timestamp: new Date().toISOString(),
+          herramienta: data.herramienta,
+          tiempo: data.tiempo_ms
         },
       ]);
     } catch (err) {
       console.error(err);
-      setError('Ocurrió un error al contactar al agente inteligente.');
+      setError('No se pudo conectar con el agente. Verifica tu conexión.');
     } finally {
       setCargando(false);
     }
   };
 
+  const enviarMensaje = async (e) => {
+    e.preventDefault();
+    await enviarMensajeDirecto(mensaje);
+  };
+
+  const quickActions = getQuickActions(userRole);
+
   return (
     <>
       {/* Botón flotante */}
       <button
+        className="ai-floating-button"
         onClick={() => setIsOpen(true)}
-        className="btn btn-primary"
-        style={{
-          position: 'fixed',
-          bottom: '30px',
-          right: '30px',
-          width: '60px',
-          height: '60px',
-          borderRadius: '50%',
-          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
-          zIndex: 9999,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          border: 'none',
-          cursor: 'pointer',
-          transition: 'all 0.3s ease'
-        }}
-        onMouseEnter={(e) => {
-          e.target.style.transform = 'scale(1.1)';
-        }}
-        onMouseLeave={(e) => {
-          e.target.style.transform = 'scale(1)';
-        }}
         title="Abrir Agente Inteligente"
       >
-        <i className="fas fa-robot" style={{ fontSize: '24px' }}></i>
+        <i className="fas fa-robot"></i>
       </button>
 
       {/* Modal */}
       {isOpen && (
-        <div
-          className="modal fade show"
-          style={{ display: 'block', backgroundColor: 'rgba(0, 0, 0, 0.5)', zIndex: 10000 }}
-          tabIndex="-1"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setIsOpen(false);
-            }
-          }}
-        >
-          <div
-            className="modal-dialog modal-dialog-centered modal-lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-content" style={{ height: '80vh', display: 'flex', flexDirection: 'column' }}>
-              <div className="modal-header bg-primary text-white d-flex justify-content-between align-items-center">
-                <h5 className="mb-0">
-                  <i className="fas fa-robot me-2"></i>
-                  Agente Inteligente
-                </h5>
-                <div className="d-flex align-items-center gap-2">
-                  {conversacion.length > 0 && (
-                    <button
-                      className="btn btn-sm btn-outline-light"
-                      onClick={limpiarHistorial}
-                      title="Limpiar historial"
-                    >
-                      <i className="fas fa-trash-alt"></i>
-                    </button>
-                  )}
-                  <span className="badge bg-light text-primary">
-                    Reglamentos + Datos
-                  </span>
-                  <button
-                    type="button"
-                    className="btn-close btn-close-white"
-                    onClick={() => setIsOpen(false)}
-                  ></button>
-                </div>
+        <div className="ai-modal-backdrop" onClick={(e) => e.target === e.currentTarget && setIsOpen(false)}>
+          <div className="ai-modal-container" onClick={(e) => e.stopPropagation()}>
+
+            {/* Header */}
+            <div className="ai-modal-header">
+              <div className="ai-header-info">
+                <i className="fas fa-robot"></i>
+                <h5>Asistente Inteligente</h5>
               </div>
-              <div
-                className="modal-body"
-                style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-              >
-                <div
-                  ref={chatContainerRef}
-                  className="mb-3"
-                  style={{
-                    flex: 1,
-                    overflowY: 'auto',
-                    border: '1px solid #e0e0e0',
-                    borderRadius: '8px',
-                    padding: '15px',
-                    backgroundColor: '#f9fafb',
-                    minHeight: '300px'
-                  }}
-                >
-                  {conversacion.length === 0 && (
-                    <div className="text-muted text-center" style={{ fontSize: '0.9rem', marginTop: '50px' }}>
-                      <i className="fas fa-robot fa-3x mb-3" style={{ opacity: 0.3 }}></i>
-                      <p>
-                        Escribe una pregunta sobre el reglamento o sobre datos del sistema
-                        (por ejemplo: &quot;¿Cuándo son las inscripciones ordinarias?&quot; o &quot;¿Cuántos usuarios hay?&quot;).
-                      </p>
-                      <p>
-                        <small>También puedes pedirle que notifique a los padres, por ejemplo: &quot;quiero que informes que mañana no hay clases&quot;</small>
-                      </p>
-                      <small>Tu conversación se guardará automáticamente.</small>
-                    </div>
-                  )}
-                  {conversacion.map((msg, idx) => (
-                    <div
-                      key={idx}
-                      className={`d-flex mb-3 ${
-                        msg.autor === 'admin' ? 'justify-content-end' : 'justify-content-start'
-                      }`}
-                    >
-                      <div
-                        className={`p-3 rounded ${
-                          msg.autor === 'admin'
-                            ? 'bg-primary text-white'
-                            : 'bg-white border'
-                        }`}
-                        style={{ maxWidth: '75%', wordWrap: 'break-word' }}
-                      >
-                        <div style={{ fontSize: '0.8rem', marginBottom: 4, opacity: 0.8 }}>
-                          {msg.autor === 'admin' ? (
-                            <i className="fas fa-user me-1"></i>
-                          ) : (
-                            <i className="fas fa-robot me-1"></i>
-                          )}
-                          {msg.autor === 'admin' ? 'Tú' : 'Agente'}
-                          <span style={{ marginLeft: '8px', fontSize: '0.75rem' }}>
+              <div className="ai-header-actions">
+                <span className="ai-badge">
+                  <i className="fas fa-bolt"></i> IA
+                </span>
+                {conversacion.length > 0 && (
+                  <button className="ai-btn-icon" onClick={limpiarHistorial} title="Limpiar historial">
+                    <i className="fas fa-trash-alt"></i>
+                  </button>
+                )}
+                <button className="ai-btn-icon" onClick={() => setIsOpen(false)} title="Cerrar">
+                  <i className="fas fa-times"></i>
+                </button>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div className="ai-modal-body">
+              <div ref={chatContainerRef} className="ai-chat-container">
+                {conversacion.length === 0 ? (
+                  <div className="ai-empty-state">
+                    <i className="fas fa-comments"></i>
+                    <p><strong>¡Hola! Soy el asistente de la Unidad Educativa</strong></p>
+                    <p>Pregúntame sobre inscripciones, pagos, requisitos, horarios, becas y más.</p>
+                    <p style={{ fontSize: '0.85rem', marginTop: '12px' }}>
+                      <i className="fas fa-lightbulb"></i> Usa los botones de abajo para consultas rápidas
+                    </p>
+                  </div>
+                ) : (
+                  conversacion.map((msg, idx) => (
+                    <div key={idx} className={`ai-message ${msg.autor === 'user' ? 'user' : 'assistant'}`}>
+                      <div className="ai-message-bubble">
+                        <div className="ai-message-header">
+                          <i className={msg.autor === 'user' ? 'fas fa-user' : 'fas fa-robot'}></i>
+                          <span>{msg.autor === 'user' ? 'Tú' : 'Asistente'}</span>
+                          <span>
                             {new Date(msg.timestamp).toLocaleTimeString('es-ES', {
                               hour: '2-digit',
                               minute: '2-digit',
                             })}
                           </span>
+                          {msg.tiempo && <span style={{ marginLeft: '8px', opacity: 0.6 }}>({msg.tiempo}ms)</span>}
                         </div>
-                        <div style={{ fontSize: '0.95rem', whiteSpace: 'pre-wrap' }}>
-                          {msg.texto}
-                        </div>
+                        <div
+                          className="ai-message-content"
+                          dangerouslySetInnerHTML={{ __html: formatMessage(msg.texto) }}
+                        />
                       </div>
                     </div>
-                  ))}
-                  {cargando && (
-                    <div className="d-flex justify-content-start mb-3">
-                      <div className="bg-white border p-3 rounded">
-                        <i className="fas fa-spinner fa-spin me-2"></i>
-                        El agente está pensando...
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {error && (
-                  <div className="alert alert-danger py-2" style={{ fontSize: '0.85rem' }}>
-                    {error}
-                  </div>
+                  ))
                 )}
 
-                <form onSubmit={enviarMensaje} className="mt-2">
-                  <div className="input-group">
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="Escribe tu pregunta para el agente..."
-                      value={mensaje}
-                      onChange={(e) => setMensaje(e.target.value)}
-                      disabled={cargando}
-                      autoFocus
-                    />
-                    <button className="btn btn-primary" type="submit" disabled={cargando}>
-                      {cargando ? (
-                        <>
-                          <i className="fas fa-spinner fa-spin me-1" /> Enviando
-                        </>
-                      ) : (
-                        <>
-                          <i className="fas fa-paper-plane me-1" /> Enviar
-                        </>
-                      )}
-                    </button>
+                {cargando && (
+                  <div className="ai-typing-indicator">
+                    <div className="ai-typing-dots">
+                      <span></span>
+                      <span></span>
+                      <span></span>
+                    </div>
+                    <span className="ai-typing-text">Pensando...</span>
                   </div>
+                )}
+              </div>
+
+              {error && (
+                <div className="ai-error">
+                  <i className="fas fa-exclamation-circle"></i>
+                  {error}
+                </div>
+              )}
+
+              {/* Acciones rápidas */}
+              {conversacion.length === 0 && (
+                <div className="ai-quick-actions">
+                  {quickActions.map((action, idx) => (
+                    <button
+                      key={idx}
+                      className="ai-quick-btn"
+                      onClick={() => handleQuickAction(action.query)}
+                      disabled={cargando}
+                    >
+                      <i className={`fas ${action.icon}`}></i>
+                      {action.text}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Input */}
+              <div className="ai-input-area">
+                <form onSubmit={enviarMensaje} className="ai-input-wrapper">
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    className="ai-input"
+                    placeholder="Escribe tu pregunta..."
+                    value={mensaje}
+                    onChange={(e) => setMensaje(e.target.value)}
+                    disabled={cargando}
+                  />
+                  <button
+                    type="submit"
+                    className="ai-send-btn"
+                    disabled={cargando || !mensaje.trim()}
+                  >
+                    {cargando ? (
+                      <i className="fas fa-spinner fa-spin"></i>
+                    ) : (
+                      <i className="fas fa-paper-plane"></i>
+                    )}
+                  </button>
                 </form>
               </div>
             </div>
@@ -285,4 +319,3 @@ function AgenteInteligenteFloating() {
 }
 
 export default AgenteInteligenteFloating;
-

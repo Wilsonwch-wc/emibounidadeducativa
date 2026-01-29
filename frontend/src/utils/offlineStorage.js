@@ -53,11 +53,27 @@ export async function savePendingRequest(url, options = {}) {
     const transaction = database.transaction([STORE_NAME], 'readwrite');
     const store = transaction.objectStore(STORE_NAME);
 
+    // Asegurar que el body se guarde como string si es un objeto
+    let bodyToSave = options.body || null;
+    if (bodyToSave && typeof bodyToSave === 'object' && !(bodyToSave instanceof String)) {
+      bodyToSave = JSON.stringify(bodyToSave);
+    }
+    
+    // Log para debugging (solo en desarrollo)
+    if (process.env.NODE_ENV === 'development') {
+      console.log('💾 Guardando request offline:', {
+        url,
+        method: options.method || 'GET',
+        bodyLength: bodyToSave ? bodyToSave.length : 0,
+        bodyPreview: bodyToSave ? bodyToSave.substring(0, 100) : 'null'
+      });
+    }
+
     const requestData = {
       url,
       method: options.method || 'GET',
       headers: options.headers || {},
-      body: options.body || null,
+      body: bodyToSave,
       timestamp: Date.now(),
       retries: 0
     };

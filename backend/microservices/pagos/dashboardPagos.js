@@ -70,6 +70,12 @@ const construirRanking = (items, campoClave, campoEtiqueta, max = 5) => {
 };
 
 function configurarRutasDashboardPagos(app, pool, authMiddleware) {
+  const DASHBOARD_PAGOS_DEBUG =
+    process.env.DASHBOARD_PAGOS_DEBUG === 'true' || process.env.DASHBOARD_PAGOS_DEBUG === '1';
+  const debugLog = (...args) => {
+    if (DASHBOARD_PAGOS_DEBUG) console.log(...args);
+  };
+
   app.get('/api/dashboard/pagos/deudores', authMiddleware, async (req, res) => {
     try {
       const hoy = new Date();
@@ -94,7 +100,8 @@ function configurarRutasDashboardPagos(app, pool, authMiddleware) {
         }
       }
 
-      console.log('[Dashboard Pagos] Parámetros recibidos:', {
+      // Evitar logs con datos sensibles por defecto.
+      debugLog('[Dashboard Pagos] Parámetros recibidos:', {
         anio,
         mesParam,
         mesFiltrado,
@@ -151,7 +158,6 @@ function configurarRutasDashboardPagos(app, pool, authMiddleware) {
           e.nombre_padre,
           e.nombre_madre,
           e.telefono_domicilio_padre,
-          e.telefono_domicilio_padre,
           e.telefono_oficina_padre,
           e.telefono_domicilio_madre,
           i.turno,
@@ -172,12 +178,13 @@ function configurarRutasDashboardPagos(app, pool, authMiddleware) {
         ORDER BY pm.mes ASC, b.descripcion ASC, n.nombre ASC, e.apellido_paterno ASC
       `;
 
-      console.log('[Dashboard Pagos] Query SQL:', query);
-      console.log('[Dashboard Pagos] Params:', params);
+      // No imprimir SQL/params por defecto (pueden incluir filtros y datos).
+      debugLog('[Dashboard Pagos] Query SQL:', query);
+      debugLog('[Dashboard Pagos] Params:', params);
 
       const [rows] = await pool.query(query, params);
 
-      console.log('[Dashboard Pagos] Registros encontrados en BD:', rows.length);
+      debugLog('[Dashboard Pagos] Registros encontrados en BD:', rows.length);
 
       const hoyISO = new Date();
       const registrosProcesados = rows.map((row) => {

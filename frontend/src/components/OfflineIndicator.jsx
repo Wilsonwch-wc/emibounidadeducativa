@@ -1,4 +1,4 @@
-import React, { memo, useState } from 'react';
+import React, { memo, useState, useEffect } from 'react';
 import { useOfflineSync } from '../hooks/useOfflineSync';
 import PendingRequestsModal from './PendingRequestsModal';
 
@@ -7,17 +7,34 @@ import PendingRequestsModal from './PendingRequestsModal';
  * Optimizado con memo para evitar re-renders innecesarios
  */
 function OfflineIndicator() {
-  const { isOnline, pendingCount, syncing, lastSync, manualSync } = useOfflineSync();
+  const { isOnline, isBackendOnline, pendingCount, syncing, lastSync, manualSync } = useOfflineSync();
   const [showModal, setShowModal] = useState(false);
+  const [showAlert, setShowAlert] = useState(false);
 
-  // No renderizar si todo está bien (optimización temprana)
-  // Pero mostrar si hay requests pendientes (aunque el navegador diga online, el backend puede estar offline)
-  if (isOnline && pendingCount === 0) {
+  // Mostrar alerta inmediatamente cuando se detecta pérdida de conexión
+  useEffect(() => {
+    if (!isOnline || pendingCount > 0) {
+      setShowAlert(true);
+    } else {
+      // Ocultar alerta después de 2 segundos cuando vuelve la conexión
+      const timer = setTimeout(() => setShowAlert(false), 2000);
+      return () => clearTimeout(timer);
+    }
+  }, [isOnline, pendingCount]);
+
+  // NO mostrar el indicador flotante si hay datos pendientes - la tabla en la página es suficiente
+  // Solo mostrar si está offline pero NO hay datos pendientes (para alertar sobre pérdida de conexión)
+  if (pendingCount > 0) {
+    return null; // No mostrar indicador flotante cuando hay datos pendientes
+  }
+  
+  // Solo mostrar si está offline y no hay datos pendientes
+  if (isOnline && pendingCount === 0 && !showAlert) {
     return null;
   }
   
-  // Si hay requests pendientes, mostrar indicador aunque el navegador diga online
-  const showOfflineWarning = !isOnline || pendingCount > 0;
+  // Si hay requests pendientes o backend offline, mostrar indicador
+  const showOfflineWarning = !isOnline || !isBackendOnline;
 
   return (
     <div
@@ -30,12 +47,20 @@ function OfflineIndicator() {
       }}
     >
       {showOfflineWarning && (
-        <div className="alert alert-warning shadow-lg mb-2">
+        <div className={`alert alert-danger shadow-lg mb-2 ${showAlert ? 'animate__animated animate__shakeX' : ''}`} style={{ 
+          border: '2px solid #dc3545',
+          backgroundColor: '#f8d7da',
+          animation: showAlert ? 'shake 0.5s' : 'none'
+        }}>
           <div className="d-flex align-items-center">
-            <i className="fas fa-wifi-slash me-2"></i>
+            <i className="fas fa-exclamation-triangle me-2" style={{ fontSize: '1.5rem' }}></i>
             <div className="flex-grow-1">
-              <strong>{!isOnline ? 'Sin conexión' : 'Backend offline'}</strong>
-              <div className="small">Modo offline activado - Los datos se guardarán localmente</div>
+              <strong style={{ fontSize: '1.1rem' }}>
+                {!isOnline ? '⚠️ Se perdió la conexión con el servidor' : '⚠️ Backend Offline'}
+              </strong>
+              <div className="small mt-1">
+                <strong>Modo offline activado</strong> - Los datos se guardarán localmente y se sincronizarán automáticamente cuando vuelva la conexión.
+              </div>
             </div>
           </div>
         </div>
@@ -84,6 +109,14 @@ function OfflineIndicator() {
           Sincronizando...
         </div>
       )}
+
+      <style>{`
+        @keyframes shake {
+          0%, 100% { transform: translateX(0); }
+          10%, 30%, 50%, 70%, 90% { transform: translateX(-5px); }
+          20%, 40%, 60%, 80% { transform: translateX(5px); }
+        }
+      `}</style>
     </div>
   );
 }

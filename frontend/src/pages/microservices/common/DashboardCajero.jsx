@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { getApiUrl } from '../../../config/apiConfig';
 import AuthService from '../../../services/authService';
+import OcrNotificacionesFloating from '../../../components/OcrNotificacionesFloating';
 
 const DashboardCajero = () => {
   const [ingresos, setIngresos] = useState([]);
@@ -326,6 +327,8 @@ const DashboardCajero = () => {
           </div>
         </div>
       </div>
+
+      <OcrNotificacionesFloating />
     </div>
   );
 };
